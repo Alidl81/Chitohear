@@ -7,7 +7,7 @@ import { io, Socket } from 'socket.io-client';
 import {
   Activity, Album, ArrowDownToLine, AudioLines, Check, ChevronDown, ChevronLeft,
   CircleHelp, Disc3, Headphones, Heart, Lock, LogOut, Menu, MessageCircle,
-  Mic2, Moon, MoreHorizontal, Music2, Pause, Play, Plus, Radio, Send,
+  Mic2, Moon, MoreHorizontal, Music2, Pause, Pencil, Play, Plus, Radio, Send,
   Settings2, Shield, SkipBack, SkipForward, Sun, Trash2, Upload, Users, Volume2,
   VolumeX, X, Zap
 } from 'lucide-react';
@@ -85,6 +85,8 @@ export default function Home() {
   const [publicPlaylists, setPublicPlaylists] = useState<PublicPlaylist[]>([]);
   const [playbackTick, setPlaybackTick] = useState(0);
   const [activePlaylist, setActivePlaylist] = useState('');
+  const [roomPlaylistId, setRoomPlaylistId] = useState('');
+  const [newPlaylistIsPrivate, setNewPlaylistIsPrivate] = useState(true);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [themeRipple, setThemeRipple] = useState<{ x: number; y: number; nextTheme: 'dark' | 'light' } | null>(null);
   const [themeAnimating, setThemeAnimating] = useState(false);
@@ -94,10 +96,6 @@ export default function Home() {
   const [trackArtist, setTrackArtist] = useState('');
   const [trackCover, setTrackCover] = useState('');
   const [audioFile, setAudioFile] = useState<File | null>(null);
-  const [roomTrackTitle, setRoomTrackTitle] = useState('');
-  const [roomTrackArtist, setRoomTrackArtist] = useState('');
-  const [roomTrackCover, setRoomTrackCover] = useState('');
-  const [roomAudioFile, setRoomAudioFile] = useState<File | null>(null);
   const [newRoomName, setNewRoomName] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [newPlaylistName, setNewPlaylistName] = useState('');
@@ -120,6 +118,13 @@ export default function Home() {
   const activePlaylistData = useMemo(
     () => playlists.find((playlist) => playlist.id === activePlaylist) || null,
     [playlists, activePlaylist]
+  );
+  const roomPlaylistData = useMemo(
+    () => playlists.find((playlist) => playlist.id === roomPlaylistId)
+      || playlists.find((playlist) => playlist.id === activePlaylist)
+      || playlists[0]
+      || null,
+    [playlists, roomPlaylistId, activePlaylist]
   );
 
   const showNotice = useCallback((message: string) => {
@@ -349,15 +354,19 @@ export default function Home() {
 
   async function createPlaylist(event: FormEvent) {
     event.preventDefault();
-    if (!newPlaylistName.trim()) return;
+    const name = newPlaylistName.trim();
+    if (!name) return;
     try {
       const data = await request<{ playlist: Playlist }>('/playlists', token, {
-        method: 'POST', body: JSON.stringify({ name: newPlaylistName, isPrivate: true })
+        method: 'POST',
+        body: JSON.stringify({ name, isPrivate: newPlaylistIsPrivate })
       });
       setPlaylists((previous) => [data.playlist, ...previous]);
       setActivePlaylist(data.playlist.id);
+      setRoomPlaylistId(data.playlist.id);
       setNewPlaylistName('');
-      showNotice('پلی‌لیست خصوصی ساخته شد.');
+      await loadPublicPlaylists(token);
+      showNotice(newPlaylistIsPrivate ? 'پلی‌لیست خصوصی ساخته شد.' : 'پلی‌لیست عمومی ساخته شد.');
     } catch (error) {
       showNotice(error instanceof Error ? error.message : 'ساخت پلی‌لیست انجام نشد.');
     }
@@ -369,8 +378,83 @@ export default function Home() {
         method: 'PATCH', body: JSON.stringify({ isPrivate: !playlist.isPrivate })
       });
       setPlaylists((previous) => previous.map((item) => item.id === playlist.id ? { ...item, isPrivate: data.playlist.isPrivate } : item));
+      await loadPublicPlaylists(token);
+      showNotice(data.playlist.isPrivate ? 'پلی‌لیست خصوصی شد.' : 'پلی‌لیست عمومی شد.');
     } catch (error) {
       showNotice(error instanceof Error ? error.message : 'تغییر وضعیت پلی‌لیست انجام نشد.');
+    }
+  }
+
+  async function renamePlaylist(playlist: Playlist) {
+    const enteredName = window.prompt('نام جدید پلی‌لیست:', playlist.name);
+    if (enteredName === null) return;
+    const name = enteredName.trim();
+    if (!name) return showNotice('نام پلی‌لیست نمی‌تواند خالی باشد.');
+    try {
+      const data = await request<{ playlist: Playlist }>('/playlists/' + playlist.id, token, {
+        method: 'PATCH', body: JSON.stringify({ name })
+      });
+      setPlaylists((previous) => previous.map((item) => item.id === playlist.id ? { ...item, name: data.playlist.name } : item));
+      await loadPublicPlaylists(token);
+      showNotice('نام پلی‌لیست تغییر کرد.');
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'ویرایش پلی‌لیست انجام نشد.');
+    }
+  }
+
+  async function deletePlaylist(playlist: Playlist) {
+    if (!window.confirm('پلی‌لیست «' + playlist.name + '» و فهرست آهنگ‌های آن حذف شود؟ فایل‌های آپلودشده از فضای ذخیره‌سازی پاک نمی‌شوند.')) return;
+    try {
+      await request('/playlists/' + playlist.id, token, { method: 'DELETE' });
+      setPlaylists((previous) => previous.filter((item) => item.id !== playlist.id));
+      setActivePlaylist((current) => current === playlist.id
+        ? (playlists.find((item) => item.id !== playlist.id)?.id || '')
+        : current);
+      setRoomPlaylistId((current) => current === playlist.id ? '' : current);
+      await loadPublicPlaylists(token);
+      showNotice('پلی‌لیست حذف شد.');
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'حذف پلی‌لیست انجام نشد.');
+    }
+  }
+
+  async function editPlaylistTrack(playlist: Playlist, track: PlaylistTrack) {
+    const enteredTitle = window.prompt('عنوان آهنگ:', track.title);
+    if (enteredTitle === null) return;
+    const title = enteredTitle.trim();
+    if (!title) return showNotice('عنوان آهنگ نمی‌تواند خالی باشد.');
+    const enteredArtist = window.prompt('نام هنرمند (برای پاک کردن خالی بگذارید):', track.artist || '');
+    if (enteredArtist === null) return;
+    try {
+      const data = await request<{ track: PlaylistTrack }>(
+        '/playlists/' + playlist.id + '/tracks/' + track.id,
+        token,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ title, artist: enteredArtist.trim() || null })
+        }
+      );
+      setPlaylists((previous) => previous.map((item) => item.id === playlist.id
+        ? { ...item, tracks: item.tracks.map((entry) => entry.id === track.id ? data.track : entry) }
+        : item));
+      await loadPublicPlaylists(token);
+      showNotice('اطلاعات آهنگ ویرایش شد.');
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'ویرایش آهنگ انجام نشد.');
+    }
+  }
+
+  async function deletePlaylistTrack(playlist: Playlist, track: PlaylistTrack) {
+    if (!window.confirm('آهنگ «' + track.title + '» فقط از این پلی‌لیست حذف شود؟')) return;
+    try {
+      await request('/playlists/' + playlist.id + '/tracks/' + track.id, token, { method: 'DELETE' });
+      setPlaylists((previous) => previous.map((item) => item.id === playlist.id
+        ? { ...item, tracks: item.tracks.filter((entry) => entry.id !== track.id) }
+        : item));
+      await loadPublicPlaylists(token);
+      showNotice('آهنگ از پلی‌لیست حذف شد.');
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'حذف آهنگ انجام نشد.');
     }
   }
 
@@ -402,43 +486,12 @@ export default function Home() {
         body: JSON.stringify({ title, artist, url: uploadData.track.url, cover })
       });
       await loadPlaylists(token);
+      await loadPublicPlaylists(token);
       setTrackTitle('');
       setTrackArtist('');
       setTrackCover('');
       setAudioFile(null);
       showNotice('آهنگ آپلود و به پلی‌لیست اضافه شد.');
-    } catch (error) {
-      showNotice(error instanceof Error ? error.message : 'آپلود آهنگ انجام نشد.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function addRoomTrack(event: FormEvent) {
-    event.preventDefault();
-    if (!room) return showNotice('ابتدا وارد یک اتاق شوید.');
-    if (!canControl) return showNotice('دسترسی کنترل پخش برای شما غیرفعال است.');
-    if (!roomAudioFile) return showNotice('ابتدا فایل صوتی را از دستگاه انتخاب کنید.');
-
-    setBusy(true);
-    try {
-      const form = new FormData();
-      form.append('audio', roomAudioFile);
-      const uploadData = await request<{ track: { title: string; artist: string; cover: string; url: string } }>('/uploads', token, { method: 'POST', body: form });
-
-      playTrack({
-        title: roomTrackTitle.trim() || uploadData.track.title,
-        artist: roomTrackArtist.trim() || uploadData.track.artist,
-        cover: roomTrackCover.trim() || uploadData.track.cover,
-        url: uploadData.track.url
-      });
-
-      setShowTrackForm(false);
-      setRoomTrackTitle('');
-      setRoomTrackArtist('');
-      setRoomTrackCover('');
-      setRoomAudioFile(null);
-      showNotice('آهنگ آپلود شد و برای اعضای اتاق ارسال شد.');
     } catch (error) {
       showNotice(error instanceof Error ? error.message : 'آپلود آهنگ انجام نشد.');
     } finally {
@@ -570,9 +623,24 @@ export default function Home() {
 
           <div className="side-section playlist-section">
             <div className="section-label"><span>پلی‌لیست‌های من</span><Album size={15} /></div>
-            <form className="inline-create" onSubmit={createPlaylist}><input value={newPlaylistName} onChange={(e) => setNewPlaylistName(e.target.value)} placeholder="پلی‌لیست تازه…" maxLength={50} /><button className="mini-add" aria-label="ساخت پلی‌لیست"><Plus size={17} /></button></form>
+            <form className="inline-create playlist-create" onSubmit={createPlaylist}>
+              <input value={newPlaylistName} onChange={(e) => setNewPlaylistName(e.target.value)} placeholder="نام پلی‌لیست…" maxLength={50} />
+              <select aria-label="نوع دسترسی پلی‌لیست جدید" value={newPlaylistIsPrivate ? 'private' : 'public'} onChange={(e) => setNewPlaylistIsPrivate(e.target.value === 'private')}>
+                <option value="private">خصوصی</option>
+                <option value="public">عمومی</option>
+              </select>
+              <button className="mini-add" aria-label="ساخت پلی‌لیست"><Plus size={17} /></button>
+            </form>
             <div className="playlist-list">
-              {playlists.map((playlist) => <button key={playlist.id} className={'playlist-link ' + (activePlaylist === playlist.id ? 'selected' : '')} onClick={() => setActivePlaylist(playlist.id)}><Music2 size={16} /><span>{playlist.name}</span>{playlist.isPrivate && <Lock size={12} />}</button>)}
+              {playlists.map((playlist) => <div key={playlist.id} className="playlist-row">
+                <button className={'playlist-link ' + (activePlaylist === playlist.id ? 'selected' : '')} onClick={() => setActivePlaylist(playlist.id)}>
+                  <Music2 size={16} /><span>{playlist.name}</span>{playlist.isPrivate ? <Lock size={12} /> : <Users size={12} />}
+                </button>
+                <div className="playlist-manage-actions">
+                  <button className="manage-icon" aria-label="ویرایش نام پلی‌لیست" title="ویرایش نام" onClick={() => renamePlaylist(playlist)}><Pencil size={12} /></button>
+                  <button className="manage-icon danger" aria-label="حذف پلی‌لیست" title="حذف پلی‌لیست" onClick={() => deletePlaylist(playlist)}><Trash2 size={12} /></button>
+                </div>
+              </div>)}
               {!playlists.length && <p className="empty-mini">پلی‌لیستت را اینجا بساز.</p>}
             </div>
           </div>
@@ -592,7 +660,7 @@ export default function Home() {
         <section className="main-column">
           {!room ? (
             <div className="welcome-panel">
-              <div className="welcome-copy"><span className="eyebrow">A ROOM FOR EVERY RHYTHM</span><h1>موسیقی را<br /><em>با هم</em> زندگی کن.</h1><p>یک اتاق بساز، دوستانت را دعوت کن و آهنگ‌ها را هم‌زمان گوش بدهید. انتخاب موسیقی دست جمع است.</p><div className="welcome-actions"><button className="primary-button" onClick={() => document.querySelector<HTMLInputElement>('.inline-create input')?.focus()}><Plus size={18} /> ساخت اتاق</button><button className="ghost-button" onClick={() => setDrawerOpen(true)}><Users size={17} /> دیدن دوستان آنلاین</button></div><div className="welcome-stats"><div><b>{rooms.length.toString().padStart(2, '0')}</b><span>اتاق من</span></div><div><b>{online.length.toString().padStart(2, '0')}</b><span>آنلاین</span></div><div><b>{playlists.length.toString().padStart(2, '0')}</b><span>پلی‌لیست</span></div></div></div>
+              <div className="welcome-copy"><span className="eyebrow">A ROOM FOR EVERY RHYTHM</span><h1>با هم<br /><em>موسیقی گوش کنیم.</em></h1><p>یک اتاق بساز، دوستانت را دعوت کن و موسیقی را هم‌زمان با هم گوش کنید. انتخاب آهنگ و حال‌وهوای جمعی با شماست.</p><div className="welcome-actions"><button className="primary-button" onClick={() => document.querySelector<HTMLInputElement>('.inline-create input')?.focus()}><Plus size={18} /> ساخت اتاق</button><button className="ghost-button" onClick={() => setDrawerOpen(true)}><Users size={17} /> دیدن دوستان آنلاین</button></div><div className="welcome-stats"><div><b>{rooms.length.toString().padStart(2, '0')}</b><span>اتاق من</span></div><div><b>{online.length.toString().padStart(2, '0')}</b><span>آنلاین</span></div><div><b>{playlists.length.toString().padStart(2, '0')}</b><span>پلی‌لیست</span></div></div></div>
               <div className="welcome-art"><div className="orbit orbit-one" /><div className="orbit orbit-two" /><div className="hero-record"><div className="record-grooves"><div className="record-label"><Headphones size={42} /></div></div></div><div className="floating-note note-one"><AudioLines size={19} /></div><div className="floating-note note-two"><Music2 size={18} /></div><div className="floating-tag"><i /> YOUR SOUND, TOGETHER</div></div>
               <div className="welcome-bottom"><span><Zap size={15} /> پخش همگام در لحظه</span><span><MessageCircle size={15} /> گفت‌وگوی زنده</span><span><Lock size={15} /> پلی‌لیست خصوصی</span></div>
             </div>
@@ -612,10 +680,31 @@ export default function Home() {
                 </div>
                 <div className="track-info"><span className="eyebrow">{currentTrack ? 'ON THE TURNTABLE' : 'READY WHEN YOU ARE'}</span><h2>{currentTrack?.title || 'نوبت انتخاب توئه'}</h2><p>{currentTrack?.artist || 'یک آهنگ به اتاق اضافه کن و لحظه را بساز.'}</p></div>
                 <div className="player-progress"><span>{formatTime(currentPosition)}</span><input aria-label="موقعیت آهنگ" type="range" min="0" max={Math.max(1, audioRef.current?.duration || 240)} value={Math.min(seekPreview || currentPosition, Math.max(1, audioRef.current?.duration || 240))} onChange={(e) => setSeekPreview(Number(e.target.value))} onPointerUp={() => { playbackCommand('seek', seekPreview); setSeekPreview(0); }} onKeyUp={() => { playbackCommand('seek', seekPreview); setSeekPreview(0); }} disabled={!currentTrack || !canControl} /><span>{formatTime(audioRef.current?.duration || 0)}</span></div>
-                <div className="player-controls"><button className="icon-button secondary-control" onClick={() => playbackCommand('seek', Math.max(0, currentPosition - 10))} disabled={!currentTrack || !canControl}><SkipBack size={19} /></button><button className="play-button" onClick={() => playbackCommand(room.playback.isPlaying ? 'pause' : 'play')} disabled={!currentTrack || !canControl}>{room.playback.isPlaying ? <Pause size={23} fill="currentColor" /> : <Play size={23} fill="currentColor" />}</button><button className="icon-button secondary-control" onClick={() => playbackCommand('seek', currentPosition + 10)} disabled={!currentTrack || !canControl}><SkipForward size={19} /></button><button className="icon-button volume-control" onClick={() => setMuted(!muted)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button><button className="add-track-button" onClick={() => setShowTrackForm(!showTrackForm)}><Plus size={16} /> افزودن آهنگ</button></div>
+                <div className="player-controls"><button className="icon-button secondary-control" onClick={() => playbackCommand('seek', Math.max(0, currentPosition - 10))} disabled={!currentTrack || !canControl}><SkipBack size={19} /></button><button className="play-button" onClick={() => playbackCommand(room.playback.isPlaying ? 'pause' : 'play')} disabled={!currentTrack || !canControl}>{room.playback.isPlaying ? <Pause size={23} fill="currentColor" /> : <Play size={23} fill="currentColor" />}</button><button className="icon-button secondary-control" onClick={() => playbackCommand('seek', currentPosition + 10)} disabled={!currentTrack || !canControl}><SkipForward size={19} /></button><button className="icon-button volume-control" onClick={() => setMuted(!muted)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button><button className="add-track-button" onClick={() => setShowTrackForm(!showTrackForm)}><Plus size={16} /> انتخاب آهنگ</button></div>
                 {!canControl && <div className="permission-note"><Lock size={13} /> مدیر اتاق دسترسی کنترل پخش را برای شما بسته است.</div>}
                 {audioBlocked && currentTrack && room.playback.isPlaying && <button className="audio-enable" onClick={() => audioRef.current?.play().then(() => setAudioBlocked(false)).catch(() => showNotice('مرورگر اجازه پخش این فایل را نداد.'))}><Volume2 size={14} /> فعال‌سازی صدا در این دستگاه</button>}
-                {showTrackForm && <form className="track-add-panel" onSubmit={addRoomTrack}><div className="mini-form-title"><Upload size={14} /> آپلود آهنگ برای اتاق</div><label className="file-pick room-file-pick"><Upload size={15} /><span>{roomAudioFile ? roomAudioFile.name : 'انتخاب فایل صوتی از دستگاه'}</span><input type="file" accept="audio/*,.mp3,.m4a,.aac,.ogg,.oga,.wav,.flac,.webm,.opus" onChange={(e) => setRoomAudioFile(e.target.files?.[0] || null)} /></label><div className="form-grid"><input value={roomTrackTitle} onChange={(e) => setRoomTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری)" /><input value={roomTrackArtist} onChange={(e) => setRoomTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" /><input value={roomTrackCover} onChange={(e) => setRoomTrackCover(e.target.value)} placeholder="لینک کاور دلخواه (اختیاری)" /></div><p className="track-metadata-hint">اگر اطلاعات را وارد نکنی، عنوان، خواننده و کاور از خود فایل خوانده می‌شوند.</p><div className="panel-actions"><button className="ghost-button compact" type="button" onClick={() => { setShowTrackForm(false); setRoomAudioFile(null); setRoomTrackTitle(''); setRoomTrackArtist(''); setRoomTrackCover(''); }}>انصراف</button><button className="primary-button compact" disabled={busy || !canControl || !roomAudioFile}>{busy ? 'در حال آپلود…' : 'آپلود و پخش برای همه'} <Play size={14} /></button></div></form>}
+                {showTrackForm && <div className="track-add-panel room-library-panel">
+                  <div className="mini-form-title"><Album size={14} /> انتخاب آهنگ از پلی‌لیست‌های من</div>
+                  {playlists.length > 0 ? <>
+                    <label className="room-playlist-select">
+                      <span>پلی‌لیست</span>
+                      <select value={roomPlaylistData?.id || ''} onChange={(e) => setRoomPlaylistId(e.target.value)}>
+                        {playlists.map((playlist) => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}
+                      </select>
+                    </label>
+                    <div className="room-library-tracks">
+                      {roomPlaylistData?.tracks.map((track, index) => <div className="room-library-track" key={track.id}>
+                        <span className="track-index">{String(index + 1).padStart(2, '0')}</span>
+                        <span className="room-library-track-info"><b>{track.title}</b><small>{track.artist || 'بدون نام هنرمند'}</small></span>
+                        <button className="primary-button compact room-play-saved" disabled={!canControl} onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>
+                          <Play size={13} /> پخش برای همه
+                        </button>
+                      </div>)}
+                      {!roomPlaylistData?.tracks.length && <div className="collection-empty">این پلی‌لیست هنوز آهنگی ندارد.</div>}
+                    </div>
+                  </> : <div className="collection-empty">هنوز پلی‌لیستی نداری. از بخش «موسیقی من» یک پلی‌لیست بساز و آهنگ‌هایت را یک‌بار آپلود کن.</div>}
+                  <div className="panel-actions"><button className="ghost-button compact" type="button" onClick={() => setShowTrackForm(false)}>بستن</button><span className="track-metadata-hint">برای پخش در اتاق، نیازی به آپلود مجدد نیست.</span></div>
+                </div>}
               </div>
 
               <div className="room-lower-grid">
@@ -636,7 +725,29 @@ export default function Home() {
 
         <aside className="right-panel">
           <div className="right-panel-head"><div><span className="eyebrow">YOUR COLLECTION</span><h3>موسیقی من</h3></div><div className="collection-icon"><Album size={19} /></div></div>
-          {activePlaylistData ? <div className="active-playlist"><div className="playlist-title-row"><div><b>{activePlaylistData.name}</b><small>{activePlaylistData.tracks.length} آهنگ</small></div><button className="privacy-chip" onClick={() => togglePlaylistPrivacy(activePlaylistData)}>{activePlaylistData.isPrivate ? <><Lock size={12} /> خصوصی</> : <><Users size={12} /> عمومی</>}</button></div><div className="collection-tracks">{activePlaylistData.tracks.map((track, index) => <div className="collection-track" key={track.id}><span className="track-index">{String(index + 1).padStart(2, '0')}</span><button className="track-thumb" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>{track.cover ? <img src={track.cover} alt="" /> : <Music2 size={16} />}</button><button className="track-text" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><b>{track.title}</b><small>{track.artist || 'بدون نام هنرمند'}</small></button><button className="track-play" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={14} fill="currentColor" /></button></div>)}{!activePlaylistData.tracks.length && <div className="collection-empty">هنوز آهنگی اضافه نشده.</div>}</div></div> : <div className="collection-empty large">برای نگهداری آهنگ‌هایت یک پلی‌لیست بساز.</div>}
+          {activePlaylistData ? <div className="active-playlist">
+            <div className="playlist-title-row">
+              <div><b>{activePlaylistData.name}</b><small>{activePlaylistData.tracks.length} آهنگ</small></div>
+              <div className="playlist-title-actions">
+                <button className="privacy-chip" onClick={() => togglePlaylistPrivacy(activePlaylistData)}>{activePlaylistData.isPrivate ? <><Lock size={12} /> خصوصی</> : <><Users size={12} /> عمومی</>}</button>
+                <button className="manage-icon" aria-label="ویرایش نام پلی‌لیست" title="ویرایش نام" onClick={() => renamePlaylist(activePlaylistData)}><Pencil size={12} /></button>
+                <button className="manage-icon danger" aria-label="حذف پلی‌لیست" title="حذف پلی‌لیست" onClick={() => deletePlaylist(activePlaylistData)}><Trash2 size={12} /></button>
+              </div>
+            </div>
+            <div className="collection-tracks">
+              {activePlaylistData.tracks.map((track, index) => <div className="collection-track" key={track.id}>
+                <span className="track-index">{String(index + 1).padStart(2, '0')}</span>
+                <button className="track-thumb" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>{track.cover ? <img src={track.cover} alt="" /> : <Music2 size={16} />}</button>
+                <button className="track-text" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><b>{track.title}</b><small>{track.artist || 'بدون نام هنرمند'}</small></button>
+                <button className="track-play" aria-label="پخش آهنگ" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={14} fill="currentColor" /></button>
+                <div className="track-manage-actions">
+                  <button className="manage-icon" aria-label="ویرایش آهنگ" title="ویرایش آهنگ" onClick={() => editPlaylistTrack(activePlaylistData, track)}><Pencil size={11} /></button>
+                  <button className="manage-icon danger" aria-label="حذف آهنگ از پلی‌لیست" title="حذف از پلی‌لیست" onClick={() => deletePlaylistTrack(activePlaylistData, track)}><Trash2 size={11} /></button>
+                </div>
+              </div>)}
+              {!activePlaylistData.tracks.length && <div className="collection-empty">هنوز آهنگی اضافه نشده.</div>}
+            </div>
+          </div> : <div className="collection-empty large">برای نگهداری آهنگ‌هایت یک پلی‌لیست بساز.</div>}
           <form className="playlist-track-form" onSubmit={addTrackToPlaylist}><div className="mini-form-title"><Plus size={14} /> آپلود آهنگ به پلی‌لیست</div><label className="file-pick"><Upload size={15} /><span>{audioFile ? audioFile.name : 'انتخاب فایل صوتی از دستگاه'}</span><input type="file" accept="audio/*,.mp3,.m4a,.aac,.ogg,.oga,.wav,.flac,.webm,.opus" onChange={(e) => setAudioFile(e.target.files?.[0] || null)} /></label><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری)" /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور دلخواه (اختیاری)" /><p className="track-metadata-hint">اطلاعات آهنگ اختیاری است؛ در صورت خالی بودن، از Metadata و تصویر داخل فایل استفاده می‌شود.</p><button className="primary-button full-button compact" disabled={busy || !audioFile}>{busy ? 'در حال آپلود…' : 'آپلود و ذخیره آهنگ'}<ArrowDownToLine size={15} /></button></form>
           <div className="public-playlists">
             <div className="mini-form-title"><Users size={14} /> پلی‌لیست‌های عمومی</div>
