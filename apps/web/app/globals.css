@@ -383,3 +383,7 @@ input { color: var(--text); }
 
 .audio-enable { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 12px auto 0; border: 1px solid var(--accent); border-radius: 9px; background: rgba(255,132,65,.1); color: var(--accent); padding: 8px 13px; font-size: 9px; animation: fadeIn .2s ease; }
 .audio-enable:hover { box-shadow: var(--accent-glow); }
+
+.track-metadata-hint { margin: -1px 2px 3px; color: var(--muted-2); font-size: 8px; line-height: 1.8; }
+.playlist-track-form .primary-button:disabled { opacity: .48; cursor: not-allowed; filter: saturate(.65); }
+.file-pick:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255,130,65,.09); }
