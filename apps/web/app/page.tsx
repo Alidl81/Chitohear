@@ -19,6 +19,7 @@ type Room = { id: string; name: string; code: string; ownerId: string; members: 
 type RoomSummary = { id: string; name: string; code: string; ownerId: string; members: Member[] };
 type PlaylistTrack = { id: string; title: string; artist: string | null; url: string; cover: string | null };
 type Playlist = { id: string; name: string; isPrivate: boolean; tracks: PlaylistTrack[] };
+type PublicPlaylist = Playlist & { user: { id: string; name: string } };
 type OnlineUser = { id: string; name: string };
 
 async function request<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
@@ -52,6 +53,8 @@ export default function Home() {
   const [room, setRoom] = useState<Room | null>(null);
   const [online, setOnline] = useState<OnlineUser[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [publicPlaylists, setPublicPlaylists] = useState<PublicPlaylist[]>([]);
+  const [playbackTick, setPlaybackTick] = useState(0);
   const [activePlaylist, setActivePlaylist] = useState('');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -77,7 +80,7 @@ export default function Home() {
   const currentMember = room?.members.find((member) => member.id === user?.id);
   const canControl = !!currentMember?.canControl || isOwner;
   const currentTrack = room?.playback.currentTrack || null;
-  const currentPosition = room?.playback.positionSeconds || 0;
+  const currentPosition = room?.playback.isPlaying ? (room.playback.positionSeconds || 0) + playbackTick : (room?.playback.positionSeconds || 0);
 
   const activePlaylistData = useMemo(
     () => playlists.find((playlist) => playlist.id === activePlaylist) || null,
@@ -92,6 +95,11 @@ export default function Home() {
   const loadRooms = useCallback(async (authToken: string) => {
     const data = await request<{ rooms: RoomSummary[] }>('/rooms', authToken);
     setRooms(data.rooms);
+  }, []);
+
+  const loadPublicPlaylists = useCallback(async (authToken: string) => {
+    const data = await request<{ playlists: PublicPlaylist[] }>('/playlists/public', authToken);
+    setPublicPlaylists(data.playlists);
   }, []);
 
   const loadPlaylists = useCallback(async (authToken: string) => {
@@ -119,7 +127,7 @@ export default function Home() {
     request<{ user: User }>('/auth/me', savedToken)
       .then(async (data) => {
         setUser(data.user);
-        await Promise.all([loadRooms(savedToken), loadPlaylists(savedToken)]);
+        await Promise.all([loadRooms(savedToken), loadPlaylists(savedToken), loadPublicPlaylists(savedToken)]);
         const onlineData = await request<{ users: OnlineUser[] }>('/online', savedToken);
         setOnline(onlineData.users);
       })
@@ -128,7 +136,7 @@ export default function Home() {
         setToken('');
       })
       .finally(() => setBooting(false));
-  }, [loadRooms, loadPlaylists]);
+  }, [loadRooms, loadPlaylists, loadPublicPlaylists]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -141,6 +149,7 @@ export default function Home() {
     socketRef.current = socket;
     socket.on('presence:update', (users: OnlineUser[]) => setOnline(users));
     socket.on('playback:update', (playback: Playback) => {
+      setPlaybackTick(0);
       setRoom((previous) => previous ? { ...previous, playback } : previous);
     });
     socket.on('chat:new', (message: Message) => {
@@ -181,6 +190,12 @@ export default function Home() {
   }, [token, user, loadRooms, openRoom, showNotice]);
 
   useEffect(() => {
+    if (!room?.playback.isPlaying) return;
+    const timer = window.setInterval(() => setPlaybackTick((value) => value + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [room?.playback.isPlaying, room?.playback.updatedAt]);
+
+  useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack?.url) return;
     const nextSrc = currentTrack.url.startsWith('http') ? currentTrack.url : window.location.origin + currentTrack.url;
@@ -208,7 +223,7 @@ export default function Home() {
       window.localStorage.setItem('chitohear-token', data.token);
       setToken(data.token);
       setUser(data.user);
-      await Promise.all([loadRooms(data.token), loadPlaylists(data.token)]);
+      await Promise.all([loadRooms(data.token), loadPlaylists(data.token), loadPublicPlaylists(data.token)]);
       showNotice('خوش آمدید، ' + data.user.name);
     } catch (error) {
       showNotice(error instanceof Error ? error.message : 'ورود انجام نشد.');
@@ -483,6 +498,14 @@ export default function Home() {
           <div className="right-panel-head"><div><span className="eyebrow">YOUR COLLECTION</span><h3>موسیقی من</h3></div><div className="collection-icon"><Album size={19} /></div></div>
           {activePlaylistData ? <div className="active-playlist"><div className="playlist-title-row"><div><b>{activePlaylistData.name}</b><small>{activePlaylistData.tracks.length} آهنگ</small></div><button className="privacy-chip" onClick={() => togglePlaylistPrivacy(activePlaylistData)}>{activePlaylistData.isPrivate ? <><Lock size={12} /> خصوصی</> : <><Users size={12} /> عمومی</>}</button></div><div className="collection-tracks">{activePlaylistData.tracks.map((track, index) => <div className="collection-track" key={track.id}><span className="track-index">{String(index + 1).padStart(2, '0')}</span><button className="track-thumb" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>{track.cover ? <img src={track.cover} alt="" /> : <Music2 size={16} />}</button><button className="track-text" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><b>{track.title}</b><small>{track.artist || 'بدون نام هنرمند'}</small></button><button className="track-play" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={14} fill="currentColor" /></button></div>)}{!activePlaylistData.tracks.length && <div className="collection-empty">هنوز آهنگی اضافه نشده.</div>}</div></div> : <div className="collection-empty large">برای نگهداری آهنگ‌هایت یک پلی‌لیست بساز.</div>}
           <form className="playlist-track-form" onSubmit={addTrackToPlaylist}><div className="mini-form-title"><Plus size={14} /> افزودن به پلی‌لیست</div><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ" /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" /><input value={trackUrl} onChange={(e) => setTrackUrl(e.target.value)} placeholder="لینک مستقیم فایل صوتی" /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور (اختیاری)" /><label className="file-pick"><Upload size={15} /><span>{audioFile ? audioFile.name : 'یا انتخاب فایل صوتی از دستگاه'}</span><input type="file" accept="audio/*" onChange={(e) => setAudioFile(e.target.files?.[0] || null)} /></label><button className="primary-button full-button compact" disabled={busy || !activePlaylistData}>{busy ? 'در حال افزودن…' : 'ذخیره آهنگ'}<ArrowDownToLine size={15} /></button></form>
+          <div className="public-playlists">
+            <div className="mini-form-title"><Users size={14} /> پلی‌لیست‌های عمومی</div>
+            {publicPlaylists.map((playlist) => <div className="public-playlist" key={playlist.id}>
+              <div className="public-playlist-head"><b>{playlist.name}</b><small>از {playlist.user.name}</small></div>
+              {playlist.tracks.slice(0, 3).map((track) => <button className="public-track" key={track.id} onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={11} /><span>{track.title}</span></button>)}
+            </div>)}
+            {!publicPlaylists.length && <p className="empty-mini">هنوز پلی‌لیست عمومی‌ای نیست.</p>}
+          </div>
           <div className="right-panel-tip"><Heart size={15} /><span>پلی‌لیست‌های خصوصی فقط برای خودت قابل مشاهده‌اند.</span></div>
         </aside>
       </div>
