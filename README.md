@@ -44,6 +44,8 @@ For a public HTTPS hostname, first create an A record for a dedicated subdomain 
 
 The existing VPS uses Xray on port 443 and Caddy on ports 80/9443. The helper adds an isolated site file under /etc/caddy/conf.d, redirects HTTP to HTTPS on port 9443, validates the full Caddy configuration, and reloads Caddy without taking port 443 from Xray. The resulting URL is https://music.chitoproject.ir:9443. Do not reuse the apex domain or another hostname that already serves an application.
 
+For best mobile media delivery, Caddy enables HTTP/3 by default. Allow UDP port 9443 in the VPS firewall/provider firewall (TCP 9443 remains the fallback) if you want browsers to negotiate HTTP/3. This can improve performance on some mobile networks, but it cannot exceed the bandwidth of the VPS uplink or the user's internet connection.
+
 ## Audio and rights
 
 Chitohear is a room synchronization and playlist application, not a licensed music catalogue. Users must provide audio they have the right to use. Uploaded audio is stored on the server in a persistent Docker volume. Remote tracks must be direct HTTP(S) audio URLs reachable by every participant and playable by their browser; cross-origin and codec restrictions can apply. The app does not download tracks from third-party streaming platforms.
