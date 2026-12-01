@@ -558,7 +558,7 @@ export default function Home() {
           : item);
       });
       setActivePlaylist(uploadData.playlist.id);
-      if (!uploadData.playlist.isPrivate) await loadPublicPlaylists(token);
+      if (!uploadData.playlist.isPrivate) void loadPublicPlaylists(token).catch(() => undefined);
 
       setTrackTitle('');
       setTrackArtist('');
