@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, MouseEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { io, Socket } from 'socket.io-client';
 import {
   Activity, Album, ArrowDownToLine, AudioLines, Check, ChevronDown, ChevronLeft,
@@ -22,15 +23,42 @@ type PlaylistTrack = { id: string; title: string; artist: string | null; url: st
 type Playlist = { id: string; name: string; isPrivate: boolean; tracks: PlaylistTrack[] };
 type PublicPlaylist = Playlist & { user: { id: string; name: string } };
 type OnlineUser = { id: string; name: string };
+type ThemeViewTransition = { finished: Promise<void> };
+type ViewTransitionCapableDocument = Document & {
+  startViewTransition?: (callback: () => void) => ThemeViewTransition;
+};
 
 async function request<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers || {});
   headers.set('Authorization', 'Bearer ' + token);
   if (init.body && !(init.body instanceof FormData)) headers.set('Content-Type', 'application/json');
-  const response = await fetch((process.env.NEXT_PUBLIC_API_BASE || '') + '/api' + path, { ...init, headers });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || 'درخواست انجام نشد.');
-  return data as T;
+
+  let response: Response;
+  try {
+    response = await fetch((process.env.NEXT_PUBLIC_API_BASE || '') + '/api' + path, { ...init, headers });
+  } catch (error) {
+    console.error('Chitohear API request failed:', path, error);
+    throw new Error('ارتباط با سرور برقرار نشد. اتصال اینترنت یا آدرس API را بررسی کنید.');
+  }
+
+  const raw = await response.text().catch(() => '');
+  let data: { error?: string } | null = null;
+  try {
+    data = raw ? JSON.parse(raw) as { error?: string } : {};
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok) {
+    if (data?.error) throw new Error(data.error);
+    if (response.status === 413) throw new Error('حجم فایل از محدودیت آپلود سرور یا پراکسی بیشتر است.');
+    if (response.status === 405 && path === '/uploads') throw new Error('سرور درخواست POST آپلود را نپذیرفت؛ مسیر آپلود نیاز به اصلاح دارد.');
+    if (response.status === 507) throw new Error('فضای ذخیره‌سازی سرور کافی نیست.');
+    throw new Error(`سرور با کد HTTP ${response.status} پاسخ داد. لطفاً گزارش سرور را بررسی کنید.`);
+  }
+
+  if (raw && !data) throw new Error('پاسخ سرور قابل خواندن نبود. لطفاً دوباره تلاش کنید.');
+  return (data || {}) as T;
 }
 
 function formatTime(seconds: number) {
@@ -59,6 +87,7 @@ export default function Home() {
   const [activePlaylist, setActivePlaylist] = useState('');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [themeRipple, setThemeRipple] = useState<{ x: number; y: number; nextTheme: 'dark' | 'light' } | null>(null);
+  const [themeAnimating, setThemeAnimating] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [showTrackForm, setShowTrackForm] = useState(false);
   const [trackTitle, setTrackTitle] = useState('');
@@ -155,12 +184,36 @@ export default function Home() {
   }, [theme]);
 
   const startThemeRipple = (event: MouseEvent<HTMLButtonElement>) => {
-    if (themeRipple) return;
-    setThemeRipple({
-      x: event.clientX,
-      y: event.clientY,
-      nextTheme: theme === 'dark' ? 'light' : 'dark'
-    });
+    if (themeRipple || themeAnimating) return;
+
+    const nextTheme = theme === 'dark' ? 'light' : 'dark';
+    const root = document.documentElement;
+    root.style.setProperty('--theme-reveal-x', `${event.clientX}px`);
+    root.style.setProperty('--theme-reveal-y', `${event.clientY}px`);
+    root.style.setProperty(
+      '--theme-reveal-glow',
+      nextTheme === 'light' ? 'rgba(124, 157, 248, .62)' : 'rgba(255, 138, 61, .68)'
+    );
+
+    const transitionDocument = document as ViewTransitionCapableDocument;
+    if (typeof transitionDocument.startViewTransition === 'function') {
+      setThemeAnimating(true);
+      const transition = transitionDocument.startViewTransition(() => {
+        root.dataset.theme = nextTheme;
+        window.localStorage.setItem('chitohear-theme', nextTheme);
+        flushSync(() => setTheme(nextTheme));
+      });
+      const cleanup = () => {
+        root.style.removeProperty('--theme-reveal-x');
+        root.style.removeProperty('--theme-reveal-y');
+        root.style.removeProperty('--theme-reveal-glow');
+        setThemeAnimating(false);
+      };
+      void transition.finished.then(cleanup, cleanup);
+      return;
+    }
+
+    setThemeRipple({ x: event.clientX, y: event.clientY, nextTheme });
   };
 
   useEffect(() => {
@@ -486,6 +539,9 @@ export default function Home() {
             document.documentElement.dataset.theme = themeRipple.nextTheme;
             window.localStorage.setItem('chitohear-theme', themeRipple.nextTheme);
             setTheme(themeRipple.nextTheme);
+            document.documentElement.style.removeProperty('--theme-reveal-x');
+            document.documentElement.style.removeProperty('--theme-reveal-y');
+            document.documentElement.style.removeProperty('--theme-reveal-glow');
             setThemeRipple(null);
           }}
         >
@@ -496,7 +552,7 @@ export default function Home() {
       <div className="ambient ambient-a" /><div className="ambient ambient-b" />
       <header className="topbar">
         <div className="topbar-brand"><button className="icon-button mobile-menu" onClick={() => setDrawerOpen(true)} aria-label="باز کردن منو"><Menu /></button><div className="brand-icon small"><Disc3 size={22} /></div><b>Chitohear</b><span className="brand-divider" /><span className="topbar-caption">LISTEN TOGETHER</span></div>
-        <div className="topbar-actions"><div className="online-indicator"><i /> {online.length} آنلاین</div><button className="icon-button theme-toggle" onClick={startThemeRipple} disabled={!!themeRipple} aria-label="تغییر پوسته" aria-busy={!!themeRipple}>{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button><button className="profile-chip" onClick={logout}><span className="avatar tiny">{initials(user.name)}</span><span>{user.name}</span><LogOut size={15} /></button></div>
+        <div className="topbar-actions"><div className="online-indicator"><i /> {online.length} آنلاین</div><button className="icon-button theme-toggle" onClick={startThemeRipple} disabled={!!themeRipple || themeAnimating} aria-label="تغییر پوسته" aria-busy={!!themeRipple || themeAnimating}>{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button><button className="profile-chip" onClick={logout}><span className="avatar tiny">{initials(user.name)}</span><span>{user.name}</span><LogOut size={15} /></button></div>
       </header>
 
       <div className="workspace">
