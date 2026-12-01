@@ -54,7 +54,8 @@ fi
 docker compose up -d --build
 echo
 echo "Chitohear deployment started."
-echo "Open http://$(curl -4fsS https://api.ipify.org || echo YOUR_SERVER_IP)"
-echo "For HTTPS, point a DNS name to this VPS, set SITE_ADDRESS to that hostname in $APP_DIR/.env, then run:"
-echo "  cd $APP_DIR && docker compose up -d"
-echo "Do not reuse a hostname already serving another application."
+echo "Chitohear gateway is bound privately to 127.0.0.1:8088."
+echo "This avoids changing the existing ChitoProject Caddy listener on ports 80/443."
+echo "After creating an A record for a dedicated subdomain (for example music.chitoproject.ir), run:"
+echo "  sudo bash $APP_DIR/deploy/configure-host-caddy.sh music.chitoproject.ir"
+echo "Do not replace a hostname that is already serving another application."
