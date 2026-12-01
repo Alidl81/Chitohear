@@ -23,6 +23,7 @@ type PlaylistTrack = { id: string; title: string; artist: string | null; url: st
 type Playlist = { id: string; name: string; isPrivate: boolean; tracks: PlaylistTrack[] };
 type PublicPlaylist = Playlist & { user: { id: string; name: string } };
 type OnlineUser = { id: string; name: string };
+type UploadProgress = { phase: 'uploading' | 'processing'; percent: number; bytesPerSecond: number };
 type ThemeViewTransition = { finished: Promise<void> };
 type ViewTransitionCapableDocument = Document & {
   startViewTransition?: (callback: () => void) => ThemeViewTransition;
@@ -59,6 +60,78 @@ async function request<T>(path: string, token: string, init: RequestInit = {}): 
 
   if (raw && !data) throw new Error('پاسخ سرور قابل خواندن نبود. لطفاً دوباره تلاش کنید.');
   return (data || {}) as T;
+}
+
+function uploadWithProgress<T>(
+  path: string,
+  token: string,
+  body: FormData,
+  onProgress: (progress: UploadProgress) => void
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', (process.env.NEXT_PUBLIC_API_BASE || '') + '/api' + path);
+    xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+    xhr.timeout = 5 * 60 * 1000;
+
+    let lastLoaded = 0;
+    let lastAt = performance.now();
+    let smoothedSpeed = 0;
+
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable) return;
+      const now = performance.now();
+      const elapsedMs = now - lastAt;
+      if (elapsedMs >= 150 && event.loaded >= lastLoaded) {
+        const instantSpeed = (event.loaded - lastLoaded) / (elapsedMs / 1000);
+        smoothedSpeed = smoothedSpeed > 0
+          ? smoothedSpeed * 0.65 + instantSpeed * 0.35
+          : instantSpeed;
+        lastLoaded = event.loaded;
+        lastAt = now;
+      }
+      onProgress({
+        phase: 'uploading',
+        percent: Math.min(100, Math.round((event.loaded / event.total) * 100)),
+        bytesPerSecond: smoothedSpeed
+      });
+    };
+
+    xhr.upload.onload = () => {
+      onProgress({ phase: 'processing', percent: 100, bytesPerSecond: smoothedSpeed });
+    };
+
+    xhr.onload = () => {
+      const raw = xhr.responseText || '';
+      let data: { error?: string } | null = null;
+      try {
+        data = raw ? JSON.parse(raw) as { error?: string } : {};
+      } catch {
+        data = null;
+      }
+
+      if (xhr.status < 200 || xhr.status >= 300) {
+        if (data?.error) return reject(new Error(data.error));
+        if (xhr.status === 413) return reject(new Error('حجم فایل از محدودیت آپلود سرور بیشتر است.'));
+        if (xhr.status === 507) return reject(new Error('فضای ذخیره‌سازی سرور کافی نیست.'));
+        return reject(new Error(`سرور با کد HTTP ${xhr.status} پاسخ داد.`));
+      }
+      if (!data) return reject(new Error('پاسخ سرور قابل خواندن نبود. لطفاً دوباره تلاش کنید.'));
+      resolve(data as T);
+    };
+
+    xhr.onerror = () => reject(new Error('ارتباط هنگام آپلود قطع شد. اتصال اینترنت را بررسی کنید.'));
+    xhr.ontimeout = () => reject(new Error('آپلود بیش از حد طول کشید و متوقف شد. لطفاً دوباره تلاش کنید.'));
+    xhr.onabort = () => reject(new Error('آپلود لغو شد.'));
+    xhr.send(body);
+  });
+}
+
+function formatUploadSpeed(bytesPerSecond: number) {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return 'در حال اندازه‌گیری سرعت';
+  if (bytesPerSecond >= 1024 * 1024) return (bytesPerSecond / (1024 * 1024)).toFixed(1) + ' MB/s';
+  if (bytesPerSecond >= 1024) return Math.round(bytesPerSecond / 1024) + ' KB/s';
+  return Math.round(bytesPerSecond) + ' B/s';
 }
 
 function formatTime(seconds: number) {
@@ -103,6 +176,7 @@ export default function Home() {
   const [seekPreview, setSeekPreview] = useState(0);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [muted, setMuted] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const socketRef = useRef<Socket | null>(null);
@@ -462,31 +536,30 @@ export default function Home() {
     event.preventDefault();
     if (!audioFile) return showNotice('ابتدا فایل صوتی را از دستگاه انتخاب کنید.');
     setBusy(true);
+    setUploadProgress({ phase: 'uploading', percent: 0, bytesPerSecond: 0 });
     try {
       const form = new FormData();
       form.append('audio', audioFile);
-      const uploadData = await request<{ track: { title: string; artist: string; cover: string; url: string } }>('/uploads', token, { method: 'POST', body: form });
+      if (activePlaylist) form.append('playlistId', activePlaylist);
+      if (trackTitle.trim()) form.append('title', trackTitle.trim());
+      if (trackArtist.trim()) form.append('artist', trackArtist.trim());
+      if (trackCover.trim()) form.append('cover', trackCover.trim());
 
-      const title = trackTitle.trim() || uploadData.track.title;
-      const artist = trackArtist.trim() || uploadData.track.artist;
-      const cover = trackCover.trim() || uploadData.track.cover;
-      let playlistId = activePlaylist;
+      const uploadData = await uploadWithProgress<{
+        track: PlaylistTrack;
+        playlist: { id: string; name: string; isPrivate: boolean };
+      }>('/uploads', token, form, setUploadProgress);
 
-      if (!playlistId) {
-        const created = await request<{ playlist: Playlist }>('/playlists', token, {
-          method: 'POST',
-          body: JSON.stringify({ name: 'موسیقی من', isPrivate: true })
-        });
-        playlistId = created.playlist.id;
-        setActivePlaylist(playlistId);
-      }
-
-      await request('/playlists/' + playlistId + '/tracks', token, {
-        method: 'POST',
-        body: JSON.stringify({ title, artist, url: uploadData.track.url, cover })
+      setPlaylists((previous) => {
+        const exists = previous.some((item) => item.id === uploadData.playlist.id);
+        if (!exists) return [...previous, { ...uploadData.playlist, tracks: [uploadData.track] }];
+        return previous.map((item) => item.id === uploadData.playlist.id
+          ? { ...item, tracks: [...item.tracks, uploadData.track] }
+          : item);
       });
-      await loadPlaylists(token);
-      await loadPublicPlaylists(token);
+      setActivePlaylist(uploadData.playlist.id);
+      if (!uploadData.playlist.isPrivate) await loadPublicPlaylists(token);
+
       setTrackTitle('');
       setTrackArtist('');
       setTrackCover('');
@@ -496,6 +569,7 @@ export default function Home() {
       showNotice(error instanceof Error ? error.message : 'آپلود آهنگ انجام نشد.');
     } finally {
       setBusy(false);
+      setUploadProgress(null);
     }
   }
 
@@ -748,7 +822,7 @@ export default function Home() {
               {!activePlaylistData.tracks.length && <div className="collection-empty">هنوز آهنگی اضافه نشده.</div>}
             </div>
           </div> : <div className="collection-empty large">برای نگهداری آهنگ‌هایت یک پلی‌لیست بساز.</div>}
-          <form className="playlist-track-form" onSubmit={addTrackToPlaylist}><div className="mini-form-title"><Plus size={14} /> آپلود آهنگ به پلی‌لیست</div><label className="file-pick"><Upload size={15} /><span>{audioFile ? audioFile.name : 'انتخاب فایل صوتی از دستگاه'}</span><input type="file" accept="audio/*,.mp3,.m4a,.aac,.ogg,.oga,.wav,.flac,.webm,.opus" onChange={(e) => setAudioFile(e.target.files?.[0] || null)} /></label><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری)" /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور دلخواه (اختیاری)" /><p className="track-metadata-hint">اطلاعات آهنگ اختیاری است؛ در صورت خالی بودن، از Metadata و تصویر داخل فایل استفاده می‌شود.</p><button className="primary-button full-button compact" disabled={busy || !audioFile}>{busy ? 'در حال آپلود…' : 'آپلود و ذخیره آهنگ'}<ArrowDownToLine size={15} /></button></form>
+          <form className="playlist-track-form" onSubmit={addTrackToPlaylist}><div className="mini-form-title"><Plus size={14} /> آپلود آهنگ به پلی‌لیست</div><label className="file-pick"><Upload size={15} /><span>{audioFile ? audioFile.name : 'انتخاب فایل صوتی از دستگاه'}</span><input type="file" accept="audio/*,.mp3,.m4a,.aac,.ogg,.oga,.wav,.flac,.webm,.opus" onChange={(e) => setAudioFile(e.target.files?.[0] || null)} /></label><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری)" /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور دلخواه (اختیاری)" /><p className="track-metadata-hint">اطلاعات آهنگ اختیاری است؛ در صورت خالی بودن، از Metadata و تصویر داخل فایل استفاده می‌شود.</p><button className="primary-button full-button compact" disabled={busy || !audioFile}>{uploadProgress?.phase === 'uploading' ? 'در حال ارسال ' + uploadProgress.percent + '٪' : uploadProgress?.phase === 'processing' ? 'در حال ذخیره آهنگ…' : 'آپلود و ذخیره آهنگ'}<ArrowDownToLine size={15} /></button>{uploadProgress && <div className="upload-progress" role="status" aria-live="polite"><div className="upload-progress-meta"><span>{uploadProgress.phase === 'uploading' ? 'ارسال فایل به سرور' : 'فایل ارسال شد؛ در حال ثبت در کتابخانه'}</span><b>{uploadProgress.phase === 'uploading' ? formatUploadSpeed(uploadProgress.bytesPerSecond) : 'در حال پردازش'}</b></div><div className="upload-progress-track"><span style={{ width: uploadProgress.percent + '%' }} /></div></div>}</form>
           <div className="public-playlists">
             <div className="mini-form-title"><Users size={14} /> پلی‌لیست‌های عمومی</div>
             {publicPlaylists.map((playlist) => <div className="public-playlist" key={playlist.id}>
