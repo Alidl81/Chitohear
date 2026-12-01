@@ -54,7 +54,7 @@ Chitohear is a room synchronization and playlist application, not a licensed mus
 - Serve the app over HTTPS before using it with public accounts.
 - The initial MVP does not yet include email verification, password reset, rate limiting, moderation/report workflows, malware scanning, backups, or a full audit log.
 - The room member limit is enforced by the API, not shown as a marketing claim in the UI.
-- Upload size is controlled by MAX_UPLOAD_MB (default 50 MB).
+- Upload size is controlled by MAX_UPLOAD_MB (default 100 MB).
 
 ## Main commands
 
