@@ -199,10 +199,12 @@ export default function Home() {
   );
   const roomPlaylistData = useMemo(
     () => playlists.find((playlist) => playlist.id === roomPlaylistId)
+      || publicPlaylists.find((playlist) => playlist.id === roomPlaylistId)
       || playlists.find((playlist) => playlist.id === activePlaylist)
       || playlists[0]
+      || publicPlaylists[0]
       || null,
-    [playlists, roomPlaylistId, activePlaylist]
+    [playlists, publicPlaylists, roomPlaylistId, activePlaylist]
   );
 
   const showNotice = useCallback((message: string) => {
@@ -887,12 +889,17 @@ export default function Home() {
                 {!canControl && <div className="permission-note"><Lock size={13} /> مدیر اتاق دسترسی کنترل پخش را برای شما بسته است.</div>}
                 {audioBlocked && currentTrack && room.playback.isPlaying && <button className="audio-enable" onClick={() => audioRef.current?.play().then(() => setAudioBlocked(false)).catch(() => showNotice('مرورگر اجازه پخش این فایل را نداد.'))}><Volume2 size={14} /> فعال‌سازی صدا در این دستگاه</button>}
                 {showTrackForm && <div className="track-add-panel room-library-panel">
-                  <div className="mini-form-title"><Album size={14} /> انتخاب آهنگ از پلی‌لیست‌های من</div>
-                  {playlists.length > 0 ? <>
+                  <div className="mini-form-title"><Album size={14} /> انتخاب از پلی‌لیست‌های شخصی و عمومی</div>
+                  {playlists.length > 0 || publicPlaylists.length > 0 ? <>
                     <label className="room-playlist-select">
                       <span>پلی‌لیست</span>
                       <select value={roomPlaylistData?.id || ''} onChange={(e) => setRoomPlaylistId(e.target.value)}>
-                        {playlists.map((playlist) => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}
+                        {playlists.length > 0 && <optgroup label="پلی‌لیست‌های من">
+                          {playlists.map((playlist) => <option key={playlist.id} value={playlist.id}>{playlist.name}</option>)}
+                        </optgroup>}
+                        {publicPlaylists.some((playlist) => !playlists.some((owned) => owned.id === playlist.id)) && <optgroup label="پلی‌لیست‌های عمومی">
+                          {publicPlaylists.filter((playlist) => !playlists.some((owned) => owned.id === playlist.id)).map((playlist) => <option key={playlist.id} value={playlist.id}>{playlist.name} — {playlist.user.name}</option>)}
+                        </optgroup>}
                       </select>
                     </label>
                     <div className="room-library-tracks">
@@ -905,7 +912,7 @@ export default function Home() {
                       </div>)}
                       {!roomPlaylistData?.tracks.length && <div className="collection-empty">این پلی‌لیست هنوز آهنگی ندارد.</div>}
                     </div>
-                  </> : <div className="collection-empty">هنوز پلی‌لیستی نداری. از بخش «موسیقی من» یک پلی‌لیست بساز و آهنگ‌هایت را یک‌بار آپلود کن.</div>}
+                  </> : <div className="collection-empty">هنوز پلی‌لیستی در دسترس نیست. از بخش «موسیقی من» پلی‌لیست بساز یا یک پلی‌لیست عمومی انتخاب کن.</div>}
                   <div className="panel-actions"><button className="ghost-button compact" type="button" onClick={() => setShowTrackForm(false)}>بستن</button><span className="track-metadata-hint">برای پخش در اتاق، نیازی به آپلود مجدد نیست.</span></div>
                 </div>}
               </div>
