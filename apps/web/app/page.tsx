@@ -61,9 +61,12 @@ export default function Home() {
   const [showTrackForm, setShowTrackForm] = useState(false);
   const [trackTitle, setTrackTitle] = useState('');
   const [trackArtist, setTrackArtist] = useState('');
-  const [trackUrl, setTrackUrl] = useState('');
   const [trackCover, setTrackCover] = useState('');
   const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [roomTrackTitle, setRoomTrackTitle] = useState('');
+  const [roomTrackArtist, setRoomTrackArtist] = useState('');
+  const [roomTrackCover, setRoomTrackCover] = useState('');
+  const [roomAudioFile, setRoomAudioFile] = useState<File | null>(null);
   const [newRoomName, setNewRoomName] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [newPlaylistName, setNewPlaylistName] = useState('');
@@ -309,28 +312,18 @@ export default function Home() {
 
   async function addTrackToPlaylist(event: FormEvent) {
     event.preventDefault();
-    if (!audioFile && !trackUrl.trim()) return showNotice('ابتدا یک فایل صوتی یا لینک مستقیم انتخاب کنید.');
+    if (!audioFile) return showNotice('ابتدا فایل صوتی را از دستگاه انتخاب کنید.');
     setBusy(true);
     try {
-      let url = trackUrl.trim();
-      let title = trackTitle.trim();
-      let artist = trackArtist.trim();
-      let cover = trackCover.trim();
+      const form = new FormData();
+      form.append('audio', audioFile);
+      const uploadData = await request<{ track: { title: string; artist: string; cover: string; url: string } }>('/uploads', token, { method: 'POST', body: form });
 
-      if (audioFile) {
-        const form = new FormData();
-        form.append('audio', audioFile);
-        const uploadData = await request<{ track: { title: string; artist: string; cover: string; url: string } }>('/uploads', token, { method: 'POST', body: form });
-        url = uploadData.track.url;
-        if (!title) title = uploadData.track.title;
-        if (!artist) artist = uploadData.track.artist;
-        if (!cover) cover = uploadData.track.cover;
-      }
-
-      if (!url) throw new Error('فایل صوتی یا لینک آهنگ معتبر نیست.');
-      if (!title) throw new Error('برای لینک مستقیم، عنوان آهنگ را وارد کنید.');
-
+      const title = trackTitle.trim() || uploadData.track.title;
+      const artist = trackArtist.trim() || uploadData.track.artist;
+      const cover = trackCover.trim() || uploadData.track.cover;
       let playlistId = activePlaylist;
+
       if (!playlistId) {
         const created = await request<{ playlist: Playlist }>('/playlists', token, {
           method: 'POST',
@@ -341,14 +334,52 @@ export default function Home() {
       }
 
       await request('/playlists/' + playlistId + '/tracks', token, {
-        method: 'POST', body: JSON.stringify({ title, artist, url, cover })
+        method: 'POST',
+        body: JSON.stringify({ title, artist, url: uploadData.track.url, cover })
       });
       await loadPlaylists(token);
-      setTrackTitle(''); setTrackArtist(''); setTrackUrl(''); setTrackCover(''); setAudioFile(null);
-      showNotice('آهنگ به پلی‌لیست اضافه شد.');
+      setTrackTitle('');
+      setTrackArtist('');
+      setTrackCover('');
+      setAudioFile(null);
+      showNotice('آهنگ آپلود و به پلی‌لیست اضافه شد.');
     } catch (error) {
-      showNotice(error instanceof Error ? error.message : 'افزودن آهنگ انجام نشد.');
-    } finally { setBusy(false); }
+      showNotice(error instanceof Error ? error.message : 'آپلود آهنگ انجام نشد.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addRoomTrack(event: FormEvent) {
+    event.preventDefault();
+    if (!room) return showNotice('ابتدا وارد یک اتاق شوید.');
+    if (!canControl) return showNotice('دسترسی کنترل پخش برای شما غیرفعال است.');
+    if (!roomAudioFile) return showNotice('ابتدا فایل صوتی را از دستگاه انتخاب کنید.');
+
+    setBusy(true);
+    try {
+      const form = new FormData();
+      form.append('audio', roomAudioFile);
+      const uploadData = await request<{ track: { title: string; artist: string; cover: string; url: string } }>('/uploads', token, { method: 'POST', body: form });
+
+      playTrack({
+        title: roomTrackTitle.trim() || uploadData.track.title,
+        artist: roomTrackArtist.trim() || uploadData.track.artist,
+        cover: roomTrackCover.trim() || uploadData.track.cover,
+        url: uploadData.track.url
+      });
+
+      setShowTrackForm(false);
+      setRoomTrackTitle('');
+      setRoomTrackArtist('');
+      setRoomTrackCover('');
+      setRoomAudioFile(null);
+      showNotice('آهنگ آپلود شد و برای اعضای اتاق ارسال شد.');
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'آپلود آهنگ انجام نشد.');
+    } finally {
+      setBusy(false);
+    }
   }
 
   function playTrack(track: Track) {
@@ -501,7 +532,7 @@ export default function Home() {
                 <div className="player-controls"><button className="icon-button secondary-control" onClick={() => playbackCommand('seek', Math.max(0, currentPosition - 10))} disabled={!currentTrack || !canControl}><SkipBack size={19} /></button><button className="play-button" onClick={() => playbackCommand(room.playback.isPlaying ? 'pause' : 'play')} disabled={!currentTrack || !canControl}>{room.playback.isPlaying ? <Pause size={23} fill="currentColor" /> : <Play size={23} fill="currentColor" />}</button><button className="icon-button secondary-control" onClick={() => playbackCommand('seek', currentPosition + 10)} disabled={!currentTrack || !canControl}><SkipForward size={19} /></button><button className="icon-button volume-control" onClick={() => setMuted(!muted)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button><button className="add-track-button" onClick={() => setShowTrackForm(!showTrackForm)}><Plus size={16} /> افزودن آهنگ</button></div>
                 {!canControl && <div className="permission-note"><Lock size={13} /> مدیر اتاق دسترسی کنترل پخش را برای شما بسته است.</div>}
                 {audioBlocked && currentTrack && room.playback.isPlaying && <button className="audio-enable" onClick={() => audioRef.current?.play().then(() => setAudioBlocked(false)).catch(() => showNotice('مرورگر اجازه پخش این فایل را نداد.'))}><Volume2 size={14} /> فعال‌سازی صدا در این دستگاه</button>}
-                {showTrackForm && <form className="track-add-panel" onSubmit={(e) => { e.preventDefault(); if (!trackTitle.trim() || !trackUrl.trim()) return showNotice('عنوان و لینک مستقیم آهنگ را وارد کنید.'); playTrack({ title: trackTitle, artist: trackArtist, url: trackUrl, cover: trackCover }); setShowTrackForm(false); setTrackTitle(''); setTrackArtist(''); setTrackUrl(''); setTrackCover(''); }}><div className="form-grid"><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="نام آهنگ" required /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="هنرمند" /><input value={trackUrl} onChange={(e) => setTrackUrl(e.target.value)} placeholder="لینک مستقیم MP3 / Audio" required /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور (اختیاری)" /></div><div className="panel-actions"><button className="ghost-button compact" type="button" onClick={() => setShowTrackForm(false)}>انصراف</button><button className="primary-button compact" disabled={!canControl}>پخش برای همه <Play size={14} /></button></div></form>}
+                {showTrackForm && <form className="track-add-panel" onSubmit={addRoomTrack}><div className="mini-form-title"><Upload size={14} /> آپلود آهنگ برای اتاق</div><label className="file-pick room-file-pick"><Upload size={15} /><span>{roomAudioFile ? roomAudioFile.name : 'انتخاب فایل صوتی از دستگاه'}</span><input type="file" accept="audio/*,.mp3,.m4a,.aac,.ogg,.oga,.wav,.flac,.webm,.opus" onChange={(e) => setRoomAudioFile(e.target.files?.[0] || null)} /></label><div className="form-grid"><input value={roomTrackTitle} onChange={(e) => setRoomTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری)" /><input value={roomTrackArtist} onChange={(e) => setRoomTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" /><input value={roomTrackCover} onChange={(e) => setRoomTrackCover(e.target.value)} placeholder="لینک کاور دلخواه (اختیاری)" /></div><p className="track-metadata-hint">اگر اطلاعات را وارد نکنی، عنوان، خواننده و کاور از خود فایل خوانده می‌شوند.</p><div className="panel-actions"><button className="ghost-button compact" type="button" onClick={() => { setShowTrackForm(false); setRoomAudioFile(null); setRoomTrackTitle(''); setRoomTrackArtist(''); setRoomTrackCover(''); }}>انصراف</button><button className="primary-button compact" disabled={busy || !canControl || !roomAudioFile}>{busy ? 'در حال آپلود…' : 'آپلود و پخش برای همه'} <Play size={14} /></button></div></form>}
               </div>
 
               <div className="room-lower-grid">
@@ -523,7 +554,7 @@ export default function Home() {
         <aside className="right-panel">
           <div className="right-panel-head"><div><span className="eyebrow">YOUR COLLECTION</span><h3>موسیقی من</h3></div><div className="collection-icon"><Album size={19} /></div></div>
           {activePlaylistData ? <div className="active-playlist"><div className="playlist-title-row"><div><b>{activePlaylistData.name}</b><small>{activePlaylistData.tracks.length} آهنگ</small></div><button className="privacy-chip" onClick={() => togglePlaylistPrivacy(activePlaylistData)}>{activePlaylistData.isPrivate ? <><Lock size={12} /> خصوصی</> : <><Users size={12} /> عمومی</>}</button></div><div className="collection-tracks">{activePlaylistData.tracks.map((track, index) => <div className="collection-track" key={track.id}><span className="track-index">{String(index + 1).padStart(2, '0')}</span><button className="track-thumb" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>{track.cover ? <img src={track.cover} alt="" /> : <Music2 size={16} />}</button><button className="track-text" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><b>{track.title}</b><small>{track.artist || 'بدون نام هنرمند'}</small></button><button className="track-play" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={14} fill="currentColor" /></button></div>)}{!activePlaylistData.tracks.length && <div className="collection-empty">هنوز آهنگی اضافه نشده.</div>}</div></div> : <div className="collection-empty large">برای نگهداری آهنگ‌هایت یک پلی‌لیست بساز.</div>}
-          <form className="playlist-track-form" onSubmit={addTrackToPlaylist}><div className="mini-form-title"><Plus size={14} /> افزودن به پلی‌لیست</div><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری؛ از فایل خوانده می‌شود)" /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" /><input value={trackUrl} onChange={(e) => setTrackUrl(e.target.value)} placeholder="لینک مستقیم فایل صوتی (اختیاری)" /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور (اختیاری)" /><label className="file-pick"><Upload size={15} /><span>{audioFile ? audioFile.name : 'انتخاب فایل صوتی از دستگاه'}</span><input type="file" accept="audio/*" onChange={(e) => setAudioFile(e.target.files?.[0] || null)} /></label><p className="track-metadata-hint">عنوان، هنرمند و کاور اختیاری‌اند؛ اگر وارد نکنی، از اطلاعات داخل فایل استفاده می‌کنیم.</p><button className="primary-button full-button compact" disabled={busy || (!audioFile && !trackUrl.trim())}>{busy ? 'در حال افزودن…' : 'افزودن آهنگ'}<ArrowDownToLine size={15} /></button></form>
+          <form className="playlist-track-form" onSubmit={addTrackToPlaylist}><div className="mini-form-title"><Plus size={14} /> آپلود آهنگ به پلی‌لیست</div><label className="file-pick"><Upload size={15} /><span>{audioFile ? audioFile.name : 'انتخاب فایل صوتی از دستگاه'}</span><input type="file" accept="audio/*,.mp3,.m4a,.aac,.ogg,.oga,.wav,.flac,.webm,.opus" onChange={(e) => setAudioFile(e.target.files?.[0] || null)} /></label><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری)" /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور دلخواه (اختیاری)" /><p className="track-metadata-hint">اطلاعات آهنگ اختیاری است؛ در صورت خالی بودن، از Metadata و تصویر داخل فایل استفاده می‌شود.</p><button className="primary-button full-button compact" disabled={busy || !audioFile}>{busy ? 'در حال آپلود…' : 'آپلود و ذخیره آهنگ'}<ArrowDownToLine size={15} /></button></form>
           <div className="public-playlists">
             <div className="mini-form-title"><Users size={14} /> پلی‌لیست‌های عمومی</div>
             {publicPlaylists.map((playlist) => <div className="public-playlist" key={playlist.id}>
