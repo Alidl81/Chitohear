@@ -19,7 +19,10 @@ const prisma = new PrismaClient();
 const app = express();
 const server = createServer(app);
 const origins = (process.env.CORS_ORIGIN || 'http://localhost:3000').split(',').map((x) => x.trim());
-const io = new Server(server, { cors: { origin: origins, credentials: true } });
+const io = new Server(server, {
+  cors: { origin: origins, credentials: true },
+  connectionStateRecovery: { maxDisconnectionDuration: 120_000, skipMiddlewares: false }
+});
 const PORT = Number(process.env.PORT || 4000);
 const JWT_SECRET = process.env.JWT_SECRET || 'development-secret-change-this-before-production';
 if (process.env.NODE_ENV === 'production' && JWT_SECRET.length < 32) {
@@ -123,6 +126,28 @@ function playbackSnapshot(room: any) {
   };
 }
 
+function roomPayload(room: any) {
+  return {
+    id: room.id,
+    name: room.name,
+    code: room.code,
+    ownerId: room.ownerId,
+    members: room.members.map((member: any) => ({
+      id: member.user.id,
+      name: member.user.name,
+      role: member.role,
+      canControl: member.canControl
+    })),
+    messages: [...room.messages].reverse().map((message: any) => ({
+      id: message.id,
+      text: message.text,
+      createdAt: message.createdAt,
+      user: message.user
+    })),
+    playback: playbackSnapshot(room)
+  };
+}
+
 function safeTrackUrl(value: string) {
   if (value.startsWith('/api/uploads/')) return true;
   try {
@@ -139,6 +164,11 @@ async function roomMember(roomId: string, userId: string) {
 
 async function onlineSnapshot() {
   return Array.from(onlineProfiles.values()).map(({ id, name }) => ({ id, name }));
+}
+
+function publishPlaylistChange(userId: string, playlistId: string, isPrivate: boolean, wasPrivate = isPrivate) {
+  io.to('user:' + userId).emit('playlist:changed', { playlistId });
+  if (!isPrivate || !wasPrivate) io.emit('public-playlists:changed');
 }
 
 app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'chitohear-api' }));
@@ -221,14 +251,7 @@ app.get('/api/rooms/:id', auth, asyncRoute(async (req, res) => {
     }
   });
   if (!room) return res.status(404).json({ error: 'اتاق پیدا نشد.' });
-  return res.json({
-    room: {
-      id: room.id, name: room.name, code: room.code, ownerId: room.ownerId,
-      members: room.members.map((m) => ({ id: m.user.id, name: m.user.name, role: m.role, canControl: m.canControl })),
-      messages: room.messages.reverse().map((m) => ({ id: m.id, text: m.text, createdAt: m.createdAt, user: m.user })),
-      playback: playbackSnapshot(room)
-    }
-  });
+  return res.json({ room: roomPayload(room) });
 }));
 
 app.post('/api/rooms/:id/remove', auth, asyncRoute(async (req, res) => {
@@ -373,6 +396,7 @@ app.post('/api/uploads', auth, (req, _res, next) => {
       `receive;dur=${receiveMs}, metadata;dur=${metadataMs}, database;dur=${databaseMs}, total;dur=${totalMs}`
     );
     console.info(`[upload] bytes=${req.file.size} receive_ms=${receiveMs} metadata_ms=${metadataMs} database_ms=${databaseMs} total_ms=${totalMs}`);
+    publishPlaylistChange(req.userId!, playlist.id, playlist.isPrivate);
 
     return res.status(201).json({ track, playlist });
   } catch (error) {
@@ -407,6 +431,7 @@ app.get('/api/playlists', auth, asyncRoute(async (req, res) => {
 app.post('/api/playlists', auth, asyncRoute(async (req, res) => {
   const body = z.object({ name: z.string().trim().min(1).max(50), isPrivate: z.boolean().default(true) }).parse(req.body);
   const playlist = await prisma.playlist.create({ data: { userId: req.userId!, name: body.name, isPrivate: body.isPrivate }, include: { tracks: true } });
+  publishPlaylistChange(req.userId!, playlist.id, playlist.isPrivate);
   return res.status(201).json({ playlist });
 }));
 
@@ -415,11 +440,15 @@ app.patch('/api/playlists/:id', auth, asyncRoute(async (req, res) => {
   const owned = await prisma.playlist.findFirst({ where: { id: String(req.params.id), userId: req.userId! } });
   if (!owned) return res.status(404).json({ error: 'پلی‌لیست پیدا نشد.' });
   const playlist = await prisma.playlist.update({ where: { id: owned.id }, data: body });
+  publishPlaylistChange(req.userId!, playlist.id, playlist.isPrivate, owned.isPrivate);
   return res.json({ playlist });
 }));
 
 app.delete('/api/playlists/:id', auth, asyncRoute(async (req, res) => {
-  await prisma.playlist.deleteMany({ where: { id: String(req.params.id), userId: req.userId! } });
+  const owned = await prisma.playlist.findFirst({ where: { id: String(req.params.id), userId: req.userId! } });
+  if (!owned) return res.status(404).json({ error: 'پلی‌لیست پیدا نشد.' });
+  await prisma.playlist.delete({ where: { id: owned.id } });
+  publishPlaylistChange(req.userId!, owned.id, owned.isPrivate);
   return res.json({ ok: true });
 }));
 
@@ -435,6 +464,7 @@ app.post('/api/playlists/:id/tracks', auth, asyncRoute(async (req, res) => {
   if (!playlist) return res.status(404).json({ error: 'پلی‌لیست پیدا نشد.' });
   const position = await prisma.playlistTrack.count({ where: { playlistId: playlist.id } });
   const track = await prisma.playlistTrack.create({ data: { playlistId: playlist.id, title: body.title, artist: body.artist, url: body.url, cover: body.cover, position } });
+  publishPlaylistChange(req.userId!, playlist.id, playlist.isPrivate);
   return res.status(201).json({ track });
 }));
 
@@ -463,6 +493,7 @@ app.patch('/api/playlists/:id/tracks/:trackId', auth, asyncRoute(async (req, res
   if (body.cover !== undefined) data.cover = body.cover?.trim() || null;
 
   const track = await prisma.playlistTrack.update({ where: { id: ownedTrack.id }, data });
+  publishPlaylistChange(req.userId!, playlist.id, playlist.isPrivate);
   return res.json({ track });
 }));
 
@@ -470,6 +501,7 @@ app.delete('/api/playlists/:id/tracks/:trackId', auth, asyncRoute(async (req, re
   const playlist = await prisma.playlist.findFirst({ where: { id: String(req.params.id), userId: req.userId! } });
   if (!playlist) return res.status(404).json({ error: 'پلی‌لیست پیدا نشد.' });
   await prisma.playlistTrack.deleteMany({ where: { id: String(req.params.trackId), playlistId: playlist.id } });
+  publishPlaylistChange(req.userId!, playlist.id, playlist.isPrivate);
   return res.json({ ok: true });
 }));
 
@@ -496,23 +528,64 @@ io.on('connection', async (socket) => {
   socket.join('user:' + userId);
   io.emit('presence:update', await onlineSnapshot());
 
-  socket.on('room:join', async (payload: { roomId?: string }) => {
-    if (!payload?.roomId || !(await roomMember(payload.roomId, userId))) return;
-    socket.join('room:' + payload.roomId);
-    const room = await prisma.room.findUnique({ where: { id: payload.roomId } });
-    if (room) socket.emit('playback:update', playbackSnapshot(room));
+  socket.on('room:join', async (
+    payload: { roomId?: string },
+    acknowledge?: (result: { ok: boolean; room?: ReturnType<typeof roomPayload>; error?: string }) => void
+  ) => {
+    try {
+      const roomId = String(payload?.roomId || '');
+      for (const activeRoom of socket.rooms) {
+        if (activeRoom.startsWith('room:')) socket.leave(activeRoom);
+      }
+      if (!roomId || !(await roomMember(roomId, userId))) {
+        acknowledge?.({ ok: false, error: 'عضو این اتاق نیستید.' });
+        return;
+      }
+
+      const room = await prisma.room.findUnique({
+        where: { id: roomId },
+        include: {
+          members: { include: { user: { select: { id: true, name: true } } } },
+          messages: { take: 60, orderBy: { createdAt: 'desc' }, include: { user: { select: { id: true, name: true } } } }
+        }
+      });
+      if (!room) {
+        acknowledge?.({ ok: false, error: 'اتاق پیدا نشد.' });
+        return;
+      }
+
+      await socket.join('room:' + roomId);
+      acknowledge?.({ ok: true, room: roomPayload(room) });
+    } catch (error) {
+      console.error('[socket] room:join failed:', error);
+      acknowledge?.({ ok: false, error: 'اتصال به اتاق برقرار نشد.' });
+    }
   });
 
-  socket.on('chat:send', async (payload: { roomId?: string; text?: string }) => {
-    const text = String(payload?.text || '').trim().slice(0, 1200);
-    if (!payload?.roomId || !text || !(await roomMember(payload.roomId, userId))) return;
-    const message = await prisma.message.create({
-      data: { roomId: payload.roomId, userId, text },
-      include: { user: { select: { id: true, name: true } } }
-    });
-    io.to('room:' + payload.roomId).emit('chat:new', {
-      id: message.id, text: message.text, createdAt: message.createdAt, user: message.user
-    });
+  socket.on('chat:send', async (
+    payload: { roomId?: string; text?: string },
+    acknowledge?: (result: { ok: boolean; error?: string }) => void
+  ) => {
+    try {
+      const text = String(payload?.text || '').trim().slice(0, 1200);
+      const roomId = String(payload?.roomId || '');
+      if (!roomId || !text || !(await roomMember(roomId, userId))) {
+        acknowledge?.({ ok: false, error: 'پیام ارسال نشد؛ عضویت در اتاق یا متن پیام را بررسی کنید.' });
+        return;
+      }
+
+      const message = await prisma.message.create({
+        data: { roomId, userId, text },
+        include: { user: { select: { id: true, name: true } } }
+      });
+      io.to('room:' + roomId).emit('chat:new', {
+        id: message.id, text: message.text, createdAt: message.createdAt, user: message.user
+      });
+      acknowledge?.({ ok: true });
+    } catch (error) {
+      console.error('[socket] chat:send failed:', error);
+      acknowledge?.({ ok: false, error: 'ذخیره پیام انجام نشد. دوباره تلاش کنید.' });
+    }
   });
 
   socket.on('playback:command', async (payload: any) => {
