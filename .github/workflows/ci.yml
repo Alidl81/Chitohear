@@ -35,7 +35,7 @@ jobs:
       - name: Smoke test API through gateway
         run: |
           for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8088/api/health; then
+            if curl --max-time 2 -fsS http://127.0.0.1:8088/api/health; then
               exit 0
             fi
             sleep 2
