@@ -32,13 +32,16 @@ type OnlineProfile = { id: string; name: string; email: string };
 const onlineProfiles = new Map<string, OnlineProfile>();
 const onlineSockets = new Map<string, Set<string>>();
 const uploadDir = process.env.UPLOAD_DIR || path.resolve(process.cwd(), 'data/uploads');
+const configuredUploadMb = Number(process.env.MAX_UPLOAD_MB || 100);
+const MAX_UPLOAD_MB = Number.isFinite(configuredUploadMb) && configuredUploadMb > 0 ? configuredUploadMb : 100;
 mkdirSync(uploadDir, { recursive: true });
 
 app.disable('x-powered-by');
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors({ origin: origins, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
-app.use('/api/uploads', express.static(uploadDir, { fallthrough: false, maxAge: '7d' }));
+// Let non-GET requests continue to the POST /api/uploads handler below.
+app.use('/api/uploads', express.static(uploadDir, { fallthrough: true, maxAge: '7d' }));
 
 const audioExtensions: Record<string, string> = {
   '.mp3': '.mp3', '.m4a': '.m4a', '.mp4': '.m4a', '.aac': '.aac',
@@ -68,7 +71,7 @@ const storage = multer.diskStorage({
 });
 const upload = multer({
   storage,
-  limits: { fileSize: Number(process.env.MAX_UPLOAD_MB || 100) * 1024 * 1024, files: 1 },
+  limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
     const extension = path.extname(file.originalname).toLowerCase();
     const acceptedByExtension = Object.prototype.hasOwnProperty.call(audioExtensions, extension);
@@ -463,8 +466,12 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   if (err?.name === 'ZodError') return res.status(400).json({ error: 'اطلاعات واردشده معتبر نیست.', details: err.issues });
   if (err?.code === 'P2002') return res.status(409).json({ error: 'این مقدار قبلاً ثبت شده است.' });
   if (err?.code === 'P2025') return res.status(404).json({ error: 'مورد درخواستی پیدا نشد.' });
-  if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'حجم فایل از حد مجاز بیشتر است. حداکثر حجم مجاز ۱۰۰ مگابایت است.' });
+  if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: `حجم فایل از حد مجاز بیشتر است. حداکثر حجم مجاز ${MAX_UPLOAD_MB} مگابایت است.` });
   if (err instanceof multer.MulterError && err.code === 'LIMIT_UNEXPECTED_FILE') return res.status(415).json({ error: 'فرمت فایل پشتیبانی نمی‌شود. فایل MP3، M4A، AAC، OGG، WAV یا FLAC انتخاب کنید.' });
+  if (err?.code === 'ENOSPC') return res.status(507).json({ error: 'فضای ذخیره‌سازی سرور پر شده است؛ مدیر سرور باید فضای دیسک را بررسی کند.' });
+  if (['EACCES', 'EPERM', 'EROFS'].includes(String(err?.code || ''))) return res.status(500).json({ error: 'سرور اجازه ذخیره فایل را ندارد؛ دسترسی پوشه آپلود باید بررسی شود.' });
+  if (err?.status === 405 && _req.path === '/api/uploads') return res.status(405).json({ error: 'درخواست POST آپلود به مسیر فایل‌های ذخیره‌شده رسیده است؛ تنظیم مسیر آپلود سرور نیاز به بررسی دارد.' });
+  if (err?.status === 413 || err?.type === 'entity.too.large') return res.status(413).json({ error: `حجم درخواست از حد مجاز بیشتر است. حداکثر حجم مجاز ${MAX_UPLOAD_MB} مگابایت است.` });
   console.error(err);
   return res.status(500).json({ error: 'خطای داخلی سرور رخ داد.' });
 });
