@@ -370,3 +370,13 @@ input { color: var(--text); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+.public-playlists { border-top: 1px solid var(--line); margin-top: 17px; padding-top: 14px; }
+.public-playlist { border: 1px solid var(--line); border-radius: 11px; padding: 9px; margin-top: 8px; background: var(--bg-soft); }
+.public-playlist-head { display: flex; justify-content: space-between; gap: 7px; align-items: center; margin-bottom: 5px; }
+.public-playlist-head b { font-size: 9px; }
+.public-playlist-head small { color: var(--muted-2); font-size: 8px; }
+.public-track { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 2px; border: 0; background: transparent; color: var(--muted); text-align: right; font-size: 9px; }
+.public-track svg { color: var(--accent); flex-shrink: 0; }
+.public-track span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.public-track:hover { color: var(--text); }
