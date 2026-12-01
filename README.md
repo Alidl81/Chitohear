@@ -17,14 +17,15 @@ Chitohear is a mobile-first, self-hosted social listening room. People create ro
 
 Requirements: Node.js 22+, pnpm 9+, and Docker.
 
-1. Copy .env.example to .env and set POSTGRES_PASSWORD and JWT_SECRET.
-2. Run docker compose up -d db.
-3. Run corepack enable and pnpm install.
-4. Run pnpm --filter @chitohear/api db:push.
-5. Run pnpm dev.
-6. Open http://localhost:3000.
+1. Copy apps/api/.env.example to apps/api/.env.
+2. Copy apps/web/.env.local.example to apps/web/.env.local.
+3. Run docker compose up -d db (PostgreSQL is bound to localhost only).
+4. Run corepack enable and pnpm install.
+5. Run pnpm --filter @chitohear/api db:push.
+6. Run pnpm dev.
+7. Open http://localhost:3000.
 
-The API runs on port 4000. For local browser development, configure a reverse proxy from /api and /socket.io to port 4000, or run the web app behind the included Caddy gateway with Docker Compose.
+The local web app calls the API at http://localhost:4000. Production uses the same-origin Caddy gateway.
 
 ## Deploy on Ubuntu VPS
 
