@@ -395,7 +395,8 @@ app.post('/api/uploads', auth, (req, _res, next) => {
       'Server-Timing',
       `receive;dur=${receiveMs}, metadata;dur=${metadataMs}, database;dur=${databaseMs}, total;dur=${totalMs}`
     );
-    console.info(`[upload] bytes=${req.file.size} receive_ms=${receiveMs} metadata_ms=${metadataMs} database_ms=${databaseMs} total_ms=${totalMs}`);
+    const receiveKbps = receiveMs > 0 ? Math.round((req.file.size / 1024) / (receiveMs / 1000)) : 0;
+    console.info(`[upload] bytes=${req.file.size} receive_kbps=${receiveKbps} receive_ms=${receiveMs} metadata_ms=${metadataMs} database_ms=${databaseMs} total_ms=${totalMs}`);
     publishPlaylistChange(req.userId!, playlist.id, playlist.isPrivate);
 
     return res.status(201).json({ track, playlist });
