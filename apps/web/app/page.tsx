@@ -1,0 +1,492 @@
+'use client';
+
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { io, Socket } from 'socket.io-client';
+import {
+  Activity, Album, ArrowDownToLine, AudioLines, Check, ChevronDown, ChevronLeft,
+  CircleHelp, Disc3, Headphones, Heart, Lock, LogOut, Menu, MessageCircle,
+  Mic2, Moon, MoreHorizontal, Music2, Pause, Play, Plus, Radio, Send,
+  Settings2, Shield, SkipBack, SkipForward, Sun, Trash2, Upload, Users, Volume2,
+  VolumeX, X, Zap
+} from 'lucide-react';
+
+type User = { id: string; name: string; email: string };
+type Member = { id: string; name: string; role: string; canControl: boolean };
+type Track = { title: string; artist?: string; url: string; cover?: string };
+type Message = { id: string; text: string; createdAt: string; user: { id: string; name: string } };
+type Playback = { roomId: string; isPlaying: boolean; positionSeconds: number; currentTrack: Track | null; updatedAt: string };
+type Room = { id: string; name: string; code: string; ownerId: string; members: Member[]; messages: Message[]; playback: Playback };
+type RoomSummary = { id: string; name: string; code: string; ownerId: string; members: Member[] };
+type PlaylistTrack = { id: string; title: string; artist: string | null; url: string; cover: string | null };
+type Playlist = { id: string; name: string; isPrivate: boolean; tracks: PlaylistTrack[] };
+type OnlineUser = { id: string; name: string };
+
+async function request<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers || {});
+  headers.set('Authorization', 'Bearer ' + token);
+  if (init.body && !(init.body instanceof FormData)) headers.set('Content-Type', 'application/json');
+  const response = await fetch('/api' + path, { ...init, headers });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'درخواست انجام نشد.');
+  return data as T;
+}
+
+function formatTime(seconds: number) {
+  const safe = Math.max(0, Math.floor(seconds || 0));
+  return Math.floor(safe / 60) + ':' + String(safe % 60).padStart(2, '0');
+}
+
+function initials(name: string) {
+  return name.trim().slice(0, 1).toUpperCase() || '؟';
+}
+
+export default function Home() {
+  const [token, setToken] = useState('');
+  const [user, setUser] = useState<User | null>(null);
+  const [booting, setBooting] = useState(true);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [authName, setAuthName] = useState('');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [room, setRoom] = useState<Room | null>(null);
+  const [online, setOnline] = useState<OnlineUser[]>([]);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [activePlaylist, setActivePlaylist] = useState('');
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [showTrackForm, setShowTrackForm] = useState(false);
+  const [trackTitle, setTrackTitle] = useState('');
+  const [trackArtist, setTrackArtist] = useState('');
+  const [trackUrl, setTrackUrl] = useState('');
+  const [trackCover, setTrackCover] = useState('');
+  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [newRoomName, setNewRoomName] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [chatText, setChatText] = useState('');
+  const [seekPreview, setSeekPreview] = useState(0);
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const socketRef = useRef<Socket | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  const isOwner = !!room && room.ownerId === user?.id;
+  const currentMember = room?.members.find((member) => member.id === user?.id);
+  const canControl = !!currentMember?.canControl || isOwner;
+  const currentTrack = room?.playback.currentTrack || null;
+  const currentPosition = room?.playback.positionSeconds || 0;
+
+  const activePlaylistData = useMemo(
+    () => playlists.find((playlist) => playlist.id === activePlaylist) || null,
+    [playlists, activePlaylist]
+  );
+
+  const showNotice = useCallback((message: string) => {
+    setNotice(message);
+    window.setTimeout(() => setNotice(''), 3500);
+  }, []);
+
+  const loadRooms = useCallback(async (authToken: string) => {
+    const data = await request<{ rooms: RoomSummary[] }>('/rooms', authToken);
+    setRooms(data.rooms);
+  }, []);
+
+  const loadPlaylists = useCallback(async (authToken: string) => {
+    const data = await request<{ playlists: Playlist[] }>('/playlists', authToken);
+    setPlaylists(data.playlists);
+    if (!activePlaylist && data.playlists[0]) setActivePlaylist(data.playlists[0].id);
+  }, [activePlaylist]);
+
+  const openRoom = useCallback(async (id: string, authToken = token) => {
+    const data = await request<{ room: Room }>('/rooms/' + id, authToken);
+    setRoom(data.room);
+    setDrawerOpen(false);
+    socketRef.current?.emit('room:join', { roomId: id });
+  }, [token]);
+
+  useEffect(() => {
+    const savedTheme = window.localStorage.getItem('chitohear-theme');
+    if (savedTheme === 'light' || savedTheme === 'dark') setTheme(savedTheme);
+    const savedToken = window.localStorage.getItem('chitohear-token');
+    if (!savedToken) {
+      setBooting(false);
+      return;
+    }
+    setToken(savedToken);
+    request<{ user: User }>('/auth/me', savedToken)
+      .then(async (data) => {
+        setUser(data.user);
+        await Promise.all([loadRooms(savedToken), loadPlaylists(savedToken)]);
+        const onlineData = await request<{ users: OnlineUser[] }>('/online', savedToken);
+        setOnline(onlineData.users);
+      })
+      .catch(() => {
+        window.localStorage.removeItem('chitohear-token');
+        setToken('');
+      })
+      .finally(() => setBooting(false));
+  }, [loadRooms, loadPlaylists]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    window.localStorage.setItem('chitohear-theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    if (!token || !user) return;
+    const socket = io({ path: '/socket.io', auth: { token }, transports: ['websocket', 'polling'] });
+    socketRef.current = socket;
+    socket.on('presence:update', (users: OnlineUser[]) => setOnline(users));
+    socket.on('playback:update', (playback: Playback) => {
+      setRoom((previous) => previous ? { ...previous, playback } : previous);
+    });
+    socket.on('chat:new', (message: Message) => {
+      setRoom((previous) => previous ? { ...previous, messages: [...previous.messages, message].slice(-100) } : previous);
+    });
+    socket.on('room:members-updated', (payload: { userId: string; canControl: boolean }) => {
+      setRoom((previous) => previous ? {
+        ...previous,
+        members: previous.members.map((member) => member.id === payload.userId ? { ...member, canControl: payload.canControl } : member)
+      } : previous);
+    });
+    socket.on('room:member-removed', (payload: { userId: string }) => {
+      if (payload.userId === user.id) {
+        setRoom(null);
+        showNotice('از اتاق خارج شدید.');
+      } else {
+        setRoom((previous) => previous ? { ...previous, members: previous.members.filter((member) => member.id !== payload.userId) } : previous);
+      }
+    });
+    socket.on('room:invite', async (invite: { id: string; roomId: string; roomName: string; from: string }) => {
+      const accepted = window.confirm(invite.from + ' شما را به اتاق «' + invite.roomName + '» دعوت کرده است. وارد می‌شوید؟');
+      if (!accepted) return;
+      try {
+        await request('/invites/' + invite.id + '/accept', token, { method: 'POST' });
+        await loadRooms(token);
+        await openRoom(invite.roomId, token);
+        showNotice('به اتاق دعوت‌شده وارد شدید.');
+      } catch (error) {
+        showNotice(error instanceof Error ? error.message : 'پذیرش دعوت انجام نشد.');
+      }
+    });
+    socket.on('error:message', (payload: { message: string }) => showNotice(payload.message));
+    socket.on('connect_error', () => showNotice('ارتباط زنده برقرار نشد؛ اتصال اینترنت را بررسی کنید.'));
+    return () => {
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [token, user, loadRooms, openRoom, showNotice]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentTrack?.url) return;
+    const nextSrc = currentTrack.url.startsWith('http') ? currentTrack.url : window.location.origin + currentTrack.url;
+    if (audio.src !== nextSrc) audio.src = nextSrc;
+    const drift = Math.abs(audio.currentTime - currentPosition);
+    if (drift > 2.2) audio.currentTime = currentPosition;
+    audio.muted = muted;
+    if (room?.playback.isPlaying) audio.play().catch(() => showNotice('برای شروع پخش، یک بار دکمه پخش را لمس کنید.'));
+    else audio.pause();
+  }, [currentTrack?.url, room?.playback.isPlaying, room?.playback.updatedAt, currentPosition, muted, showNotice]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [room?.messages.length]);
+
+  async function submitAuth(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const path = authMode === 'login' ? '/auth/login' : '/auth/register';
+      const body = authMode === 'login'
+        ? { email: authEmail, password: authPassword }
+        : { name: authName, email: authEmail, password: authPassword };
+      const data = await request<{ token: string; user: User }>(path, '', { method: 'POST', body: JSON.stringify(body) });
+      window.localStorage.setItem('chitohear-token', data.token);
+      setToken(data.token);
+      setUser(data.user);
+      await Promise.all([loadRooms(data.token), loadPlaylists(data.token)]);
+      showNotice('خوش آمدید، ' + data.user.name);
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'ورود انجام نشد.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function logout() {
+    socketRef.current?.disconnect();
+    window.localStorage.removeItem('chitohear-token');
+    setToken('');
+    setUser(null);
+    setRoom(null);
+    setRooms([]);
+    setPlaylists([]);
+  }
+
+  async function createRoom(event: FormEvent) {
+    event.preventDefault();
+    if (!newRoomName.trim()) return;
+    setBusy(true);
+    try {
+      const data = await request<{ room: { id: string } }>('/rooms', token, {
+        method: 'POST', body: JSON.stringify({ name: newRoomName })
+      });
+      setNewRoomName('');
+      await loadRooms(token);
+      await openRoom(data.room.id);
+      showNotice('اتاق ساخته شد.');
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'ساخت اتاق انجام نشد.');
+    } finally { setBusy(false); }
+  }
+
+  async function joinRoom(event: FormEvent) {
+    event.preventDefault();
+    try {
+      const data = await request<{ roomId: string }>('/rooms/join', token, {
+        method: 'POST', body: JSON.stringify({ code: joinCode })
+      });
+      setJoinCode('');
+      await loadRooms(token);
+      await openRoom(data.roomId);
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'ورود به اتاق انجام نشد.');
+    }
+  }
+
+  async function createPlaylist(event: FormEvent) {
+    event.preventDefault();
+    if (!newPlaylistName.trim()) return;
+    try {
+      const data = await request<{ playlist: Playlist }>('/playlists', token, {
+        method: 'POST', body: JSON.stringify({ name: newPlaylistName, isPrivate: true })
+      });
+      setPlaylists((previous) => [data.playlist, ...previous]);
+      setActivePlaylist(data.playlist.id);
+      setNewPlaylistName('');
+      showNotice('پلی‌لیست خصوصی ساخته شد.');
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'ساخت پلی‌لیست انجام نشد.');
+    }
+  }
+
+  async function togglePlaylistPrivacy(playlist: Playlist) {
+    try {
+      const data = await request<{ playlist: Playlist }>('/playlists/' + playlist.id, token, {
+        method: 'PATCH', body: JSON.stringify({ isPrivate: !playlist.isPrivate })
+      });
+      setPlaylists((previous) => previous.map((item) => item.id === playlist.id ? { ...item, isPrivate: data.playlist.isPrivate } : item));
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'تغییر وضعیت پلی‌لیست انجام نشد.');
+    }
+  }
+
+  async function addTrackToPlaylist(event: FormEvent) {
+    event.preventDefault();
+    if (!activePlaylist) return showNotice('ابتدا یک پلی‌لیست بسازید.');
+    setBusy(true);
+    try {
+      let url = trackUrl.trim();
+      let title = trackTitle.trim();
+      if (audioFile) {
+        const form = new FormData();
+        form.append('audio', audioFile);
+        const uploadData = await request<{ track: { title: string; url: string } }>('/uploads', token, { method: 'POST', body: form });
+        url = uploadData.track.url;
+        if (!title) title = uploadData.track.title;
+      }
+      if (!url || !title) throw new Error('عنوان آهنگ و لینک یا فایل صوتی را وارد کنید.');
+      await request('/playlists/' + activePlaylist + '/tracks', token, {
+        method: 'POST', body: JSON.stringify({ title, artist: trackArtist, url, cover: trackCover })
+      });
+      await loadPlaylists(token);
+      setTrackTitle(''); setTrackArtist(''); setTrackUrl(''); setTrackCover(''); setAudioFile(null);
+      showNotice('آهنگ به پلی‌لیست اضافه شد.');
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'افزودن آهنگ انجام نشد.');
+    } finally { setBusy(false); }
+  }
+
+  function playTrack(track: Track) {
+    if (!room) return showNotice('برای پخش، ابتدا وارد یک اتاق شوید.');
+    if (!canControl) return showNotice('دسترسی کنترل پخش برای شما غیرفعال است.');
+    socketRef.current?.emit('playback:command', { roomId: room.id, action: 'track', track });
+  }
+
+  function playbackCommand(action: 'play' | 'pause' | 'seek', positionSeconds?: number) {
+    if (!room) return;
+    if (!canControl) return showNotice('دسترسی کنترل پخش برای شما غیرفعال است.');
+    socketRef.current?.emit('playback:command', {
+      roomId: room.id, action,
+      positionSeconds: positionSeconds ?? audioRef.current?.currentTime ?? currentPosition
+    });
+  }
+
+  async function sendMessage(event: FormEvent) {
+    event.preventDefault();
+    if (!chatText.trim() || !room) return;
+    socketRef.current?.emit('chat:send', { roomId: room.id, text: chatText.trim() });
+    setChatText('');
+  }
+
+  async function inviteUser(target: OnlineUser) {
+    if (!room || !isOwner) return;
+    try {
+      await request('/rooms/' + room.id + '/invites', token, {
+        method: 'POST', body: JSON.stringify({ toUserId: target.id })
+      });
+      showNotice('دعوت برای ' + target.name + ' ارسال شد.');
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'ارسال دعوت انجام نشد.');
+    }
+  }
+
+  async function removeMember(member: Member) {
+    if (!room || !window.confirm(member.name + ' از اتاق خارج شود؟')) return;
+    try {
+      await request('/rooms/' + room.id + '/remove', token, {
+        method: 'POST', body: JSON.stringify({ targetUserId: member.id })
+      });
+      setRoom((previous) => previous ? { ...previous, members: previous.members.filter((item) => item.id !== member.id) } : previous);
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'حذف عضو انجام نشد.');
+    }
+  }
+
+  async function toggleMemberControl(member: Member) {
+    if (!room) return;
+    try {
+      const data = await request<{ canControl: boolean }>('/rooms/' + room.id + '/members/' + member.id + '/control', token, {
+        method: 'PATCH', body: JSON.stringify({ canControl: !member.canControl })
+      });
+      setRoom((previous) => previous ? {
+        ...previous, members: previous.members.map((item) => item.id === member.id ? { ...item, canControl: data.canControl } : item)
+      } : previous);
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : 'تغییر دسترسی انجام نشد.');
+    }
+  }
+
+  if (booting) return <main className="boot-screen"><div className="boot-mark"><Disc3 size={34} /></div><span>Chitohear</span><div className="loader" /></main>;
+
+  if (!user) return (
+    <main className="auth-screen">
+      <div className="auth-glow glow-one" /><div className="auth-glow glow-two" />
+      <section className="auth-card">
+        <div className="brand-lockup"><div className="brand-icon"><Disc3 size={27} /></div><div><b>Chitohear</b><small>هم‌صدا، هرجا که هستی</small></div></div>
+        <div className="auth-heading"><span className="eyebrow">YOUR SHARED SOUNDSPACE</span><h1>{authMode === 'login' ? 'به موسیقی جمعی برگرد' : 'فضای موسیقی خودت را بساز'}</h1><p>وارد شو، دوستانت را دعوت کن و با هم گوش بدهید.</p></div>
+        <form className="auth-form" onSubmit={submitAuth}>
+          {authMode === 'register' && <label>نام نمایشی<input value={authName} onChange={(e) => setAuthName(e.target.value)} placeholder="مثلاً آوا" required minLength={2} /></label>}
+          <label>ایمیل<input type="email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} placeholder="you@example.com" required /></label>
+          <label>رمز عبور<input type="password" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} placeholder="حداقل ۸ کاراکتر" required minLength={8} /></label>
+          <button className="primary-button full-button" disabled={busy}>{busy ? 'در حال بررسی…' : authMode === 'login' ? 'ورود به Chitohear' : 'ساخت حساب کاربری'}<ChevronLeft size={17} /></button>
+        </form>
+        <div className="auth-switch">{authMode === 'login' ? 'حساب کاربری نداری؟' : 'قبلاً ثبت‌نام کرده‌ای؟'} <button onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}>{authMode === 'login' ? 'ثبت‌نام کن' : 'وارد شو'}</button></div>
+        <div className="auth-foot"><Shield size={14} /> حساب و پلی‌لیست‌هایت فقط در اختیار خودت هستند.</div>
+      </section>
+      {notice && <div className="toast">{notice}</div>}
+    </main>
+  );
+
+  return (
+    <main className="app-shell">
+      <audio ref={audioRef} preload="metadata" onEnded={() => playbackCommand('pause', 0)} />
+      <div className="ambient ambient-a" /><div className="ambient ambient-b" />
+      <header className="topbar">
+        <div className="topbar-brand"><button className="icon-button mobile-menu" onClick={() => setDrawerOpen(true)} aria-label="باز کردن منو"><Menu /></button><div className="brand-icon small"><Disc3 size={22} /></div><b>Chitohear</b><span className="brand-divider" /><span className="topbar-caption">LISTEN TOGETHER</span></div>
+        <div className="topbar-actions"><div className="online-indicator"><i /> {online.length} آنلاین</div><button className="icon-button theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label="تغییر پوسته">{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button><button className="profile-chip" onClick={logout}><span className="avatar tiny">{initials(user.name)}</span><span>{user.name}</span><LogOut size={15} /></button></div>
+      </header>
+
+      <div className="workspace">
+        <aside className={'sidebar ' + (drawerOpen ? 'drawer-open' : '')}>
+          <div className="drawer-head"><span>فضای کار</span><button className="icon-button" onClick={() => setDrawerOpen(false)}><X size={18} /></button></div>
+          <div className="side-section">
+            <div className="section-label"><span>اتاق‌های من</span><span className="count-pill">{rooms.length}</span></div>
+            <div className="room-list">
+              {rooms.map((item) => <button key={item.id} className={'room-link ' + (room?.id === item.id ? 'selected' : '')} onClick={() => openRoom(item.id)}><span className="room-link-icon"><Radio size={16} /></span><span className="room-link-text">{item.name}</span><span className="room-link-count">{item.members.length}</span></button>)}
+              {!rooms.length && <p className="empty-mini">هنوز اتاقی نداری.</p>}
+            </div>
+            <form className="inline-create" onSubmit={createRoom}><input value={newRoomName} onChange={(e) => setNewRoomName(e.target.value)} placeholder="نام اتاق جدید…" maxLength={50} /><button className="mini-add" aria-label="ساخت اتاق"><Plus size={17} /></button></form>
+            <form className="inline-create join-create" onSubmit={joinRoom}><input value={joinCode} onChange={(e) => setJoinCode(e.target.value)} placeholder="کد دعوت اتاق" maxLength={12} /><button className="mini-add" aria-label="ورود به اتاق"><ChevronLeft size={17} /></button></form>
+          </div>
+
+          <div className="side-section playlist-section">
+            <div className="section-label"><span>پلی‌لیست‌های من</span><Album size={15} /></div>
+            <form className="inline-create" onSubmit={createPlaylist}><input value={newPlaylistName} onChange={(e) => setNewPlaylistName(e.target.value)} placeholder="پلی‌لیست تازه…" maxLength={50} /><button className="mini-add" aria-label="ساخت پلی‌لیست"><Plus size={17} /></button></form>
+            <div className="playlist-list">
+              {playlists.map((playlist) => <button key={playlist.id} className={'playlist-link ' + (activePlaylist === playlist.id ? 'selected' : '')} onClick={() => setActivePlaylist(playlist.id)}><Music2 size={16} /><span>{playlist.name}</span>{playlist.isPrivate && <Lock size={12} />}</button>)}
+              {!playlists.length && <p className="empty-mini">پلی‌لیستت را اینجا بساز.</p>}
+            </div>
+          </div>
+
+          <div className="side-section online-section">
+            <div className="section-label"><span>افراد آنلاین</span><span className="live-dot" /></div>
+            <div className="online-list">
+              {online.filter((person) => person.id !== user.id).slice(0, 12).map((person) => <div className="online-person" key={person.id}><span className="avatar online-avatar">{initials(person.name)}</span><span>{person.name}</span>{room && isOwner && <button className="invite-mini" onClick={() => inviteUser(person)} title="دعوت به اتاق"><Plus size={14} /></button>}</div>)}
+              {online.filter((person) => person.id !== user.id).length === 0 && <p className="empty-mini">فعلاً کسی اینجا نیست.</p>}
+            </div>
+          </div>
+          <div className="sidebar-bottom"><div className="sidebar-note"><AudioLines size={17} /><span>صدا وقتی بهتره که با هم باشیم.</span></div><button className="help-link" onClick={() => showNotice('برای پخش، لینک مستقیم فایل صوتی یا فایل MP3 اضافه کنید.')}><CircleHelp size={15} /> راهنما</button></div>
+        </aside>
+
+        {drawerOpen && <button className="drawer-scrim" onClick={() => setDrawerOpen(false)} aria-label="بستن منو" />}
+
+        <section className="main-column">
+          {!room ? (
+            <div className="welcome-panel">
+              <div className="welcome-copy"><span className="eyebrow">A ROOM FOR EVERY RHYTHM</span><h1>موسیقی را<br /><em>با هم</em> زندگی کن.</h1><p>یک اتاق بساز، دوستانت را دعوت کن و آهنگ‌ها را هم‌زمان گوش بدهید. انتخاب موسیقی دست جمع است.</p><div className="welcome-actions"><button className="primary-button" onClick={() => document.querySelector<HTMLInputElement>('.inline-create input')?.focus()}><Plus size={18} /> ساخت اتاق</button><button className="ghost-button" onClick={() => setDrawerOpen(true)}><Users size={17} /> دیدن دوستان آنلاین</button></div><div className="welcome-stats"><div><b>{rooms.length.toString().padStart(2, '0')}</b><span>اتاق من</span></div><div><b>{online.length.toString().padStart(2, '0')}</b><span>آنلاین</span></div><div><b>{playlists.length.toString().padStart(2, '0')}</b><span>پلی‌لیست</span></div></div></div>
+              <div className="welcome-art"><div className="orbit orbit-one" /><div className="orbit orbit-two" /><div className="hero-record"><div className="record-grooves"><div className="record-label"><Headphones size={42} /></div></div></div><div className="floating-note note-one"><AudioLines size={19} /></div><div className="floating-note note-two"><Music2 size={18} /></div><div className="floating-tag"><i /> YOUR SOUND, TOGETHER</div></div>
+              <div className="welcome-bottom"><span><Zap size={15} /> پخش همگام در لحظه</span><span><MessageCircle size={15} /> گفت‌وگوی زنده</span><span><Lock size={15} /> پلی‌لیست خصوصی</span></div>
+            </div>
+          ) : (
+            <div className="room-view">
+              <div className="room-heading"><div><div className="breadcrumb"><span>فضای من</span><ChevronLeft size={13} /><span>اتاق موسیقی</span></div><h1>{room.name}</h1><div className="room-meta"><span className="live-pill"><i /> LIVE ROOM</span><span><Users size={14} /> {room.members.length} نفر حاضر</span><span className="room-code">کد ورود: <b>{room.code}</b><button onClick={() => { navigator.clipboard.writeText(room.code); showNotice('کد اتاق کپی شد.'); }}>کپی</button></span></div></div><button className="room-more icon-button" onClick={() => { navigator.clipboard.writeText(window.location.origin + '/?join=' + room.code); showNotice('لینک اتاق کپی شد.'); }} title="کپی لینک دعوت"><MoreHorizontal /></button></div>
+
+              <div className="player-card">
+                <div className="player-topline"><span><span className="equalizer"><i /><i /><i /></span> NOW PLAYING</span><span className="sync-label"><span /> همگام برای همه</span></div>
+                <div className="turntable-stage">
+                  <div className="turntable-glow" />
+                  <div className={'vinyl ' + (room.playback.isPlaying ? 'spinning' : '')}>
+                    <div className="vinyl-lines" /><div className="vinyl-cover">{currentTrack?.cover ? <img src={currentTrack.cover} alt="" /> : <div className="cover-placeholder"><Disc3 size={35} /></div>}</div>
+                  </div>
+                  <div className="tonearm"><div className="tonearm-joint" /><div className="tonearm-stick" /><div className="tonearm-head" /></div>
+                  <div className="turntable-base" />
+                </div>
+                <div className="track-info"><span className="eyebrow">{currentTrack ? 'ON THE TURNTABLE' : 'READY WHEN YOU ARE'}</span><h2>{currentTrack?.title || 'نوبت انتخاب توئه'}</h2><p>{currentTrack?.artist || 'یک آهنگ به اتاق اضافه کن و لحظه را بساز.'}</p></div>
+                <div className="player-progress"><span>{formatTime(currentPosition)}</span><input aria-label="موقعیت آهنگ" type="range" min="0" max={Math.max(1, audioRef.current?.duration || 240)} value={Math.min(seekPreview || currentPosition, Math.max(1, audioRef.current?.duration || 240))} onChange={(e) => setSeekPreview(Number(e.target.value))} onPointerUp={() => { playbackCommand('seek', seekPreview); setSeekPreview(0); }} onKeyUp={() => { playbackCommand('seek', seekPreview); setSeekPreview(0); }} disabled={!currentTrack || !canControl} /><span>{formatTime(audioRef.current?.duration || 0)}</span></div>
+                <div className="player-controls"><button className="icon-button secondary-control" onClick={() => playbackCommand('seek', Math.max(0, currentPosition - 10))} disabled={!currentTrack || !canControl}><SkipBack size={19} /></button><button className="play-button" onClick={() => playbackCommand(room.playback.isPlaying ? 'pause' : 'play')} disabled={!currentTrack || !canControl}>{room.playback.isPlaying ? <Pause size={23} fill="currentColor" /> : <Play size={23} fill="currentColor" />}</button><button className="icon-button secondary-control" onClick={() => playbackCommand('seek', currentPosition + 10)} disabled={!currentTrack || !canControl}><SkipForward size={19} /></button><button className="icon-button volume-control" onClick={() => setMuted(!muted)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button><button className="add-track-button" onClick={() => setShowTrackForm(!showTrackForm)}><Plus size={16} /> افزودن آهنگ</button></div>
+                {!canControl && <div className="permission-note"><Lock size={13} /> مدیر اتاق دسترسی کنترل پخش را برای شما بسته است.</div>}
+                {showTrackForm && <form className="track-add-panel" onSubmit={(e) => { e.preventDefault(); if (!trackTitle.trim() || !trackUrl.trim()) return showNotice('عنوان و لینک مستقیم آهنگ را وارد کنید.'); playTrack({ title: trackTitle, artist: trackArtist, url: trackUrl, cover: trackCover }); setShowTrackForm(false); setTrackTitle(''); setTrackArtist(''); setTrackUrl(''); setTrackCover(''); }}><div className="form-grid"><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="نام آهنگ" required /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="هنرمند" /><input value={trackUrl} onChange={(e) => setTrackUrl(e.target.value)} placeholder="لینک مستقیم MP3 / Audio" required /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور (اختیاری)" /></div><div className="panel-actions"><button className="ghost-button compact" type="button" onClick={() => setShowTrackForm(false)}>انصراف</button><button className="primary-button compact" disabled={!canControl}>پخش برای همه <Play size={14} /></button></div></form>}
+              </div>
+
+              <div className="room-lower-grid">
+                <section className="chat-card">
+                  <div className="card-heading"><div><MessageCircle size={17} /><b>گفت‌وگوی اتاق</b></div><span>{room.messages.length} پیام</span></div>
+                  <div className="chat-messages">{room.messages.map((message) => <div className={'chat-message ' + (message.user.id === user.id ? 'mine' : '')} key={message.id}><span className="avatar chat-avatar">{initials(message.user.name)}</span><div className="message-content"><div className="message-meta"><b>{message.user.id === user.id ? 'شما' : message.user.name}</b><time>{new Date(message.createdAt).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}</time></div><p>{message.text}</p></div></div>)}{!room.messages.length && <div className="chat-empty"><MessageCircle size={24} /><span>اولین پیام این اتاق را تو بفرست.</span></div>}<div ref={chatEndRef} /></div>
+                  <form className="chat-compose" onSubmit={sendMessage}><input value={chatText} onChange={(e) => setChatText(e.target.value)} placeholder="یه چیزی بگو…" maxLength={1200} /><button className="send-button" disabled={!chatText.trim()} aria-label="ارسال پیام"><Send size={17} /></button></form>
+                </section>
+                <section className="members-card">
+                  <div className="card-heading"><div><Users size={17} /><b>آدم‌های این اتاق</b></div><span>{room.members.length} نفر</span></div>
+                  <div className="member-list">{room.members.map((member) => <div className="member-row" key={member.id}><span className="avatar member-avatar">{initials(member.name)}</span><div className="member-info"><b>{member.name}{member.id === user.id ? ' (شما)' : ''}</b><small>{member.role === 'OWNER' ? 'مدیر اتاق' : 'عضو اتاق'}</small></div>{member.role === 'OWNER' ? <span className="owner-crown"><Shield size={15} /></span> : isOwner ? <div className="member-actions"><button className={'permission-toggle ' + (member.canControl ? 'allowed' : 'blocked')} onClick={() => toggleMemberControl(member)} title={member.canControl ? 'بستن کنترل پخش' : 'فعال کردن کنترل پخش'}>{member.canControl ? <Check size={13} /> : <Lock size={13} />}</button><button className="remove-member" onClick={() => removeMember(member)} title="اخراج از اتاق"><X size={14} /></button></div> : <span className="member-status"><i /></span>}</div>)}</div>
+                  {isOwner && <div className="member-foot"><Shield size={13} /> مدیریت دسترسی اعضا با شماست.</div>}
+                </section>
+              </div>
+            </div>
+          )}
+        </section>
+
+        <aside className="right-panel">
+          <div className="right-panel-head"><div><span className="eyebrow">YOUR COLLECTION</span><h3>موسیقی من</h3></div><div className="collection-icon"><Album size={19} /></div></div>
+          {activePlaylistData ? <div className="active-playlist"><div className="playlist-title-row"><div><b>{activePlaylistData.name}</b><small>{activePlaylistData.tracks.length} آهنگ</small></div><button className="privacy-chip" onClick={() => togglePlaylistPrivacy(activePlaylistData)}>{activePlaylistData.isPrivate ? <><Lock size={12} /> خصوصی</> : <><Users size={12} /> عمومی</>}</button></div><div className="collection-tracks">{activePlaylistData.tracks.map((track, index) => <div className="collection-track" key={track.id}><span className="track-index">{String(index + 1).padStart(2, '0')}</span><button className="track-thumb" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>{track.cover ? <img src={track.cover} alt="" /> : <Music2 size={16} />}</button><button className="track-text" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><b>{track.title}</b><small>{track.artist || 'بدون نام هنرمند'}</small></button><button className="track-play" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={14} fill="currentColor" /></button></div>)}{!activePlaylistData.tracks.length && <div className="collection-empty">هنوز آهنگی اضافه نشده.</div>}</div></div> : <div className="collection-empty large">برای نگهداری آهنگ‌هایت یک پلی‌لیست بساز.</div>}
+          <form className="playlist-track-form" onSubmit={addTrackToPlaylist}><div className="mini-form-title"><Plus size={14} /> افزودن به پلی‌لیست</div><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ" /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" /><input value={trackUrl} onChange={(e) => setTrackUrl(e.target.value)} placeholder="لینک مستقیم فایل صوتی" /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور (اختیاری)" /><label className="file-pick"><Upload size={15} /><span>{audioFile ? audioFile.name : 'یا انتخاب فایل صوتی از دستگاه'}</span><input type="file" accept="audio/*" onChange={(e) => setAudioFile(e.target.files?.[0] || null)} /></label><button className="primary-button full-button compact" disabled={busy || !activePlaylistData}>{busy ? 'در حال افزودن…' : 'ذخیره آهنگ'}<ArrowDownToLine size={15} /></button></form>
+          <div className="right-panel-tip"><Heart size={15} /><span>پلی‌لیست‌های خصوصی فقط برای خودت قابل مشاهده‌اند.</span></div>
+        </aside>
+      </div>
+      {notice && <div className="toast"><span className="toast-dot" />{notice}<button onClick={() => setNotice('')}><X size={14} /></button></div>}
+    </main>
+  );
+}

@@ -1,0 +1,12 @@
+{
+  email {$ACME_EMAIL:}
+}
+
+{$SITE_ADDRESS::80} {
+  encode zstd gzip
+  @api path /api/*
+  reverse_proxy @api api:4000
+  @socket path /socket.io/*
+  reverse_proxy @socket api:4000
+  reverse_proxy web:3000
+}

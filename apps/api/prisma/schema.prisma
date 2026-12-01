@@ -1,0 +1,111 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum InviteStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+}
+
+model User {
+  id           String       @id @default(cuid())
+  email        String       @unique
+  name         String
+  passwordHash String
+  createdAt    DateTime     @default(now())
+  members      RoomMember[]
+  ownedRooms   Room[]       @relation("RoomOwner")
+  messages     Message[]
+  playlists    Playlist[]
+  sentInvites  RoomInvite[] @relation("InviteSender")
+  receivedInvites RoomInvite[] @relation("InviteRecipient")
+}
+
+model Room {
+  id                  String       @id @default(cuid())
+  name                String
+  code                String       @unique
+  ownerId             String
+  owner               User         @relation("RoomOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  createdAt           DateTime     @default(now())
+  isPlaying            Boolean      @default(false)
+  positionSeconds      Float        @default(0)
+  playbackUpdatedAt    DateTime     @default(now())
+  currentTrackTitle    String?
+  currentTrackArtist   String?
+  currentTrackUrl      String?
+  currentTrackCover    String?
+  members              RoomMember[]
+  messages             Message[]
+  invites              RoomInvite[]
+  @@index([ownerId])
+}
+
+model RoomMember {
+  id         String   @id @default(cuid())
+  roomId     String
+  userId     String
+  role       String   @default("MEMBER")
+  canControl Boolean  @default(true)
+  joinedAt   DateTime @default(now())
+  room       Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@unique([roomId, userId])
+  @@index([userId])
+}
+
+model Message {
+  id        String   @id @default(cuid())
+  roomId    String
+  userId    String
+  text      String
+  createdAt DateTime @default(now())
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([roomId, createdAt])
+}
+
+model Playlist {
+  id        String          @id @default(cuid())
+  userId    String
+  name      String
+  isPrivate Boolean         @default(true)
+  createdAt DateTime        @default(now())
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tracks    PlaylistTrack[]
+  @@index([userId])
+}
+
+model PlaylistTrack {
+  id         String   @id @default(cuid())
+  playlistId String
+  title      String
+  artist     String?
+  url        String
+  cover      String?
+  position   Int      @default(0)
+  createdAt  DateTime @default(now())
+  playlist   Playlist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  @@index([playlistId, position])
+}
+
+model RoomInvite {
+  id           String       @id @default(cuid())
+  roomId       String
+  fromUserId   String
+  toUserId     String
+  status       InviteStatus @default(PENDING)
+  createdAt    DateTime     @default(now())
+  expiresAt    DateTime
+  room         Room         @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  fromUser     User         @relation("InviteSender", fields: [fromUserId], references: [id], onDelete: Cascade)
+  toUser       User         @relation("InviteRecipient", fields: [toUserId], references: [id], onDelete: Cascade)
+  @@index([toUserId, status])
+}

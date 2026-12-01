@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+REPO="https://github.com/Alidl81/Chitohear.git"
+APP_DIR="/opt/chitohear"
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  echo "Run this installer as root: sudo bash install-vps.sh"
+  exit 1
+fi
+
+if ! command -v docker >/dev/null 2>&1; then
+  apt-get update
+  apt-get install -y ca-certificates curl git openssl docker.io docker-compose-v2
+  systemctl enable --now docker
+else
+  apt-get update
+  apt-get install -y git openssl
+fi
+
+if ! docker compose version >/dev/null 2>&1; then
+  echo "Docker Compose v2 is required. Install docker-compose-v2 and rerun."
+  exit 1
+fi
+
+if [[ -d "$APP_DIR/.git" ]]; then
+  git -C "$APP_DIR" pull --ff-only
+else
+  if [[ -e "$APP_DIR" ]]; then
+    echo "$APP_DIR exists but is not a Git checkout. Move it aside before installing."
+    exit 1
+  fi
+  git clone --depth 1 "$REPO" "$APP_DIR"
+fi
+
+cd "$APP_DIR"
+if [[ ! -f .env ]]; then
+  DB_PASSWORD="$(openssl rand -hex 24)"
+  JWT_SECRET="$(openssl rand -hex 48)"
+  cat > .env <<EOF
+POSTGRES_DB=chitohear
+POSTGRES_USER=chitohear
+POSTGRES_PASSWORD=$DB_PASSWORD
+DATABASE_URL=postgresql://chitohear:$DB_PASSWORD@db:5432/chitohear?schema=public
+JWT_SECRET=$JWT_SECRET
+MAX_UPLOAD_MB=50
+SITE_ADDRESS=:80
+EOF
+  chmod 600 .env
+  echo "Created a private .env with generated database and JWT secrets."
+fi
+
+docker compose up -d --build
+echo
+echo "Chitohear deployment started."
+echo "Open http://$(curl -4fsS https://api.ipify.org || echo YOUR_SERVER_IP)"
+echo "For HTTPS, point a DNS name to this VPS, set SITE_ADDRESS to that hostname in $APP_DIR/.env, then run:"
+echo "  cd $APP_DIR && docker compose up -d"
+echo "Do not reuse a hostname already serving another application."

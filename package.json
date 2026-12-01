@@ -1,0 +1,9 @@
+{
+  "name": "chitohear",
+  "private": true,
+  "packageManager": "pnpm@9.15.9",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @chitohear/api --filter @chitohear/web dev",
+    "build": "pnpm --filter @chitohear/api build && pnpm --filter @chitohear/web build"
+  }
+}
