@@ -188,10 +188,10 @@ app.post('/api/rooms/join', auth, asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/rooms/:id', auth, asyncRoute(async (req, res) => {
-  const member = await roomMember(req.params.id, req.userId!);
+  const member = await roomMember(String(req.params.id), req.userId!);
   if (!member) return res.status(403).json({ error: 'عضو این اتاق نیستید.' });
   const room = await prisma.room.findUnique({
-    where: { id: req.params.id },
+    where: { id: String(req.params.id) },
     include: {
       members: { include: { user: { select: { id: true, name: true } } } },
       messages: { take: 60, orderBy: { createdAt: 'desc' }, include: { user: { select: { id: true, name: true } } } }
@@ -210,7 +210,7 @@ app.get('/api/rooms/:id', auth, asyncRoute(async (req, res) => {
 
 app.post('/api/rooms/:id/remove', auth, asyncRoute(async (req, res) => {
   const body = z.object({ targetUserId: z.string() }).parse(req.body);
-  const room = await prisma.room.findUnique({ where: { id: req.params.id } });
+  const room = await prisma.room.findUnique({ where: { id: String(req.params.id) } });
   if (!room || room.ownerId !== req.userId) return res.status(403).json({ error: 'فقط مدیر اتاق می‌تواند اعضا را مدیریت کند.' });
   if (body.targetUserId === req.userId) return res.status(400).json({ error: 'مدیر اتاق نمی‌تواند خودش را حذف کند.' });
   await prisma.roomMember.deleteMany({ where: { roomId: room.id, userId: body.targetUserId } });
@@ -220,19 +220,19 @@ app.post('/api/rooms/:id/remove', auth, asyncRoute(async (req, res) => {
 
 app.patch('/api/rooms/:id/members/:userId/control', auth, asyncRoute(async (req, res) => {
   const body = z.object({ canControl: z.boolean() }).parse(req.body);
-  const room = await prisma.room.findUnique({ where: { id: req.params.id } });
+  const room = await prisma.room.findUnique({ where: { id: String(req.params.id) } });
   if (!room || room.ownerId !== req.userId) return res.status(403).json({ error: 'فقط مدیر اتاق می‌تواند دسترسی‌ها را تغییر دهد.' });
   const updated = await prisma.roomMember.update({
-    where: { roomId_userId: { roomId: room.id, userId: req.params.userId } },
+    where: { roomId_userId: { roomId: room.id, userId: String(req.params.userId) } },
     data: { canControl: body.canControl }
   });
-  io.to('room:' + room.id).emit('room:members-updated', { roomId: room.id, userId: req.params.userId, canControl: updated.canControl });
+  io.to('room:' + room.id).emit('room:members-updated', { roomId: room.id, userId: String(req.params.userId), canControl: updated.canControl });
   return res.json({ ok: true, canControl: updated.canControl });
 }));
 
 app.post('/api/rooms/:id/invites', auth, asyncRoute(async (req, res) => {
   const body = z.object({ toUserId: z.string() }).parse(req.body);
-  const room = await prisma.room.findUnique({ where: { id: req.params.id } });
+  const room = await prisma.room.findUnique({ where: { id: String(req.params.id) } });
   if (!room || room.ownerId !== req.userId) return res.status(403).json({ error: 'فقط مدیر اتاق می‌تواند دعوت ارسال کند.' });
   const target = await prisma.user.findUnique({ where: { id: body.toUserId } });
   if (!target) return res.status(404).json({ error: 'کاربر پیدا نشد.' });
@@ -245,7 +245,7 @@ app.post('/api/rooms/:id/invites', auth, asyncRoute(async (req, res) => {
 }));
 
 app.post('/api/invites/:id/accept', auth, asyncRoute(async (req, res) => {
-  const invite = await prisma.roomInvite.findFirst({ where: { id: req.params.id, toUserId: req.userId!, status: 'PENDING' } });
+  const invite = await prisma.roomInvite.findFirst({ where: { id: String(req.params.id), toUserId: req.userId!, status: 'PENDING' } });
   if (!invite || invite.expiresAt < new Date()) return res.status(404).json({ error: 'دعوت معتبر نیست یا منقضی شده است.' });
   const count = await prisma.roomMember.count({ where: { roomId: invite.roomId } });
   const existing = await roomMember(invite.roomId, req.userId!);
@@ -290,14 +290,14 @@ app.post('/api/playlists', auth, asyncRoute(async (req, res) => {
 
 app.patch('/api/playlists/:id', auth, asyncRoute(async (req, res) => {
   const body = z.object({ name: z.string().trim().min(1).max(50).optional(), isPrivate: z.boolean().optional() }).parse(req.body);
-  const owned = await prisma.playlist.findFirst({ where: { id: req.params.id, userId: req.userId! } });
+  const owned = await prisma.playlist.findFirst({ where: { id: String(req.params.id), userId: req.userId! } });
   if (!owned) return res.status(404).json({ error: 'پلی‌لیست پیدا نشد.' });
   const playlist = await prisma.playlist.update({ where: { id: owned.id }, data: body });
   return res.json({ playlist });
 }));
 
 app.delete('/api/playlists/:id', auth, asyncRoute(async (req, res) => {
-  await prisma.playlist.deleteMany({ where: { id: req.params.id, userId: req.userId! } });
+  await prisma.playlist.deleteMany({ where: { id: String(req.params.id), userId: req.userId! } });
   return res.json({ ok: true });
 }));
 
@@ -309,7 +309,7 @@ app.post('/api/playlists/:id/tracks', auth, asyncRoute(async (req, res) => {
     cover: z.string().max(2000).optional()
   }).parse(req.body);
   if (!safeTrackUrl(body.url)) return res.status(400).json({ error: 'آدرس آهنگ باید یک URL معتبر HTTP یا HTTPS باشد.' });
-  const playlist = await prisma.playlist.findFirst({ where: { id: req.params.id, userId: req.userId! } });
+  const playlist = await prisma.playlist.findFirst({ where: { id: String(req.params.id), userId: req.userId! } });
   if (!playlist) return res.status(404).json({ error: 'پلی‌لیست پیدا نشد.' });
   const position = await prisma.playlistTrack.count({ where: { playlistId: playlist.id } });
   const track = await prisma.playlistTrack.create({ data: { playlistId: playlist.id, title: body.title, artist: body.artist, url: body.url, cover: body.cover, position } });
@@ -317,9 +317,9 @@ app.post('/api/playlists/:id/tracks', auth, asyncRoute(async (req, res) => {
 }));
 
 app.delete('/api/playlists/:id/tracks/:trackId', auth, asyncRoute(async (req, res) => {
-  const playlist = await prisma.playlist.findFirst({ where: { id: req.params.id, userId: req.userId! } });
+  const playlist = await prisma.playlist.findFirst({ where: { id: String(req.params.id), userId: req.userId! } });
   if (!playlist) return res.status(404).json({ error: 'پلی‌لیست پیدا نشد.' });
-  await prisma.playlistTrack.deleteMany({ where: { id: req.params.trackId, playlistId: playlist.id } });
+  await prisma.playlistTrack.deleteMany({ where: { id: String(req.params.trackId), playlistId: playlist.id } });
   return res.json({ ok: true });
 }));
 
