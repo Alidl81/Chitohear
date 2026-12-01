@@ -260,6 +260,19 @@ app.post('/api/uploads', auth, upload.single('audio'), (req: AuthedRequest, res:
   return res.status(201).json({ track: { title: path.parse(req.file.originalname).name, url: '/api/uploads/' + req.file.filename } });
 });
 
+app.get('/api/playlists/public', auth, asyncRoute(async (_req, res) => {
+  const playlists = await prisma.playlist.findMany({
+    where: { isPrivate: false },
+    include: {
+      user: { select: { id: true, name: true } },
+      tracks: { orderBy: { position: 'asc' } }
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 30
+  });
+  return res.json({ playlists });
+}));
+
 app.get('/api/playlists', auth, asyncRoute(async (req, res) => {
   const playlists = await prisma.playlist.findMany({
     where: { userId: req.userId! },
