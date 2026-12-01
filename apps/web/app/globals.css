@@ -387,3 +387,7 @@ input { color: var(--text); }
 .track-metadata-hint { margin: -1px 2px 3px; color: var(--muted-2); font-size: 8px; line-height: 1.8; }
 .playlist-track-form .primary-button:disabled { opacity: .48; cursor: not-allowed; filter: saturate(.65); }
 .file-pick:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255,130,65,.09); }
+
+.track-add-panel .room-file-pick { margin-bottom: 9px; background: var(--panel); min-height: 42px; }
+.track-add-panel .track-metadata-hint { margin: 9px 2px 3px; color: var(--muted-2); font-size: 9px; line-height: 1.8; }
+.track-add-panel .room-file-pick:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255,130,65,.09); }
