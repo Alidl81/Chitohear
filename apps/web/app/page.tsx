@@ -179,7 +179,10 @@ export default function Home() {
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [muted, setMuted] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
   const socketRef = useRef<Socket | null>(null);
+  const roomRef = useRef<Room | null>(null);
+  const bootStartedRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -221,13 +224,45 @@ export default function Home() {
     setPlaylists(data.playlists);
     if (!activePlaylist && data.playlists[0]) setActivePlaylist(data.playlists[0].id);
   }, [activePlaylist]);
+  const loadPlaylistsRef = useRef(loadPlaylists);
+  loadPlaylistsRef.current = loadPlaylists;
+  roomRef.current = room;
+
+  const syncRoomSocket = useCallback((roomId: string, socket = socketRef.current) => {
+    if (!socket?.connected) return;
+    socket.timeout(8000).emit(
+      'room:join',
+      { roomId },
+      (error: Error | null, result?: { ok: boolean; room?: Room; error?: string }) => {
+        if (error) {
+          showNotice('اتصال زنده به اتاق پاسخ نداد؛ دوباره تلاش می‌کنیم.');
+          return;
+        }
+        if (!result?.ok || !result.room) {
+          if (roomRef.current?.id === roomId) {
+            roomRef.current = null;
+            setRoom(null);
+            window.localStorage.removeItem('chitohear-active-room');
+          }
+          showNotice(result?.error || 'عضویت زنده در اتاق انجام نشد.');
+          return;
+        }
+        if (roomRef.current?.id !== roomId) return;
+        roomRef.current = result.room;
+        setRoom(result.room);
+        window.localStorage.setItem('chitohear-active-room', roomId);
+      }
+    );
+  }, [showNotice]);
 
   const openRoom = useCallback(async (id: string, authToken = token) => {
     const data = await request<{ room: Room }>('/rooms/' + id, authToken);
+    roomRef.current = data.room;
     setRoom(data.room);
+    window.localStorage.setItem('chitohear-active-room', id);
     setDrawerOpen(false);
-    socketRef.current?.emit('room:join', { roomId: id });
-  }, [token]);
+    syncRoomSocket(id);
+  }, [token, syncRoomSocket]);
 
   useEffect(() => {
     const inviteCode = new URLSearchParams(window.location.search).get('join');
@@ -235,6 +270,8 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    if (bootStartedRef.current) return;
+    bootStartedRef.current = true;
     const savedTheme = window.localStorage.getItem('chitohear-theme');
     if (savedTheme === 'light' || savedTheme === 'dark') setTheme(savedTheme);
     const savedToken = window.localStorage.getItem('chitohear-token');
@@ -247,6 +284,17 @@ export default function Home() {
       .then(async (data) => {
         setUser(data.user);
         await Promise.all([loadRooms(savedToken), loadPlaylists(savedToken), loadPublicPlaylists(savedToken)]);
+        const hasInviteLink = new URLSearchParams(window.location.search).has('join');
+        const savedRoomId = window.localStorage.getItem('chitohear-active-room');
+        if (savedRoomId && !hasInviteLink) {
+          try {
+            await openRoom(savedRoomId, savedToken);
+          } catch {
+            window.localStorage.removeItem('chitohear-active-room');
+            roomRef.current = null;
+            setRoom(null);
+          }
+        }
         const onlineData = await request<{ users: OnlineUser[] }>('/online', savedToken);
         setOnline(onlineData.users);
       })
@@ -255,7 +303,7 @@ export default function Home() {
         setToken('');
       })
       .finally(() => setBooting(false));
-  }, [loadRooms, loadPlaylists, loadPublicPlaylists]);
+  }, [loadRooms, loadPlaylists, loadPublicPlaylists, openRoom]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -297,28 +345,69 @@ export default function Home() {
 
   useEffect(() => {
     if (!token || !user) return;
-    const socket = io(process.env.NEXT_PUBLIC_SOCKET_URL || undefined, { path: '/socket.io', auth: { token }, transports: ['websocket', 'polling'] });
+    // Start with polling and upgrade to WebSocket when available. This avoids
+    // losing realtime entirely on mobile networks that block WebSocket upgrades.
+    const socket = io(process.env.NEXT_PUBLIC_SOCKET_URL || undefined, {
+      path: '/socket.io',
+      auth: { token },
+      transports: ['polling', 'websocket'],
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 500,
+      reconnectionDelayMax: 5000,
+      timeout: 20000
+    });
     socketRef.current = socket;
+
+    socket.on('connect', () => {
+      setRealtimeConnected(true);
+      console.info('[realtime] connected transport=' + socket.io.engine?.transport.name + ' recovered=' + socket.recovered);
+      const activeRoomId = roomRef.current?.id;
+      if (activeRoomId) syncRoomSocket(activeRoomId, socket);
+    });
+    socket.on('disconnect', (reason) => {
+      setRealtimeConnected(false);
+      console.info('[realtime] disconnected:', reason);
+    });
     socket.on('presence:update', (users: OnlineUser[]) => setOnline(users));
     socket.on('playback:update', (playback: Playback) => {
+      if (roomRef.current?.id !== playback.roomId) return;
       setPlaybackTick(0);
-      setRoom((previous) => previous ? { ...previous, playback } : previous);
+      setRoom((previous) => previous?.id === playback.roomId ? { ...previous, playback } : previous);
     });
     socket.on('chat:new', (message: Message) => {
-      setRoom((previous) => previous ? { ...previous, messages: [...previous.messages, message].slice(-100) } : previous);
+      setRoom((previous) => {
+        if (!previous || previous.messages.some((item) => item.id === message.id)) return previous;
+        return { ...previous, messages: [...previous.messages, message].slice(-100) };
+      });
     });
-    socket.on('room:members-updated', (payload: { userId: string; canControl: boolean }) => {
-      setRoom((previous) => previous ? {
+    socket.on('playlist:changed', () => {
+      void loadPlaylistsRef.current(token).catch((error) => {
+        console.warn('[realtime] playlist refresh failed:', error);
+      });
+    });
+    socket.on('public-playlists:changed', () => {
+      void loadPublicPlaylists(token).catch((error) => {
+        console.warn('[realtime] public playlist refresh failed:', error);
+      });
+    });
+    socket.on('room:members-updated', (payload: { roomId: string; userId: string; canControl: boolean }) => {
+      setRoom((previous) => previous?.id === payload.roomId ? {
         ...previous,
         members: previous.members.map((member) => member.id === payload.userId ? { ...member, canControl: payload.canControl } : member)
       } : previous);
     });
-    socket.on('room:member-removed', (payload: { userId: string }) => {
+    socket.on('room:member-removed', (payload: { roomId: string; userId: string }) => {
+      if (payload.roomId !== roomRef.current?.id) return;
       if (payload.userId === user.id) {
+        roomRef.current = null;
+        window.localStorage.removeItem('chitohear-active-room');
         setRoom(null);
         showNotice('از اتاق خارج شدید.');
       } else {
-        setRoom((previous) => previous ? { ...previous, members: previous.members.filter((member) => member.id !== payload.userId) } : previous);
+        setRoom((previous) => previous?.id === payload.roomId
+          ? { ...previous, members: previous.members.filter((member) => member.id !== payload.userId) }
+          : previous);
       }
     });
     socket.on('room:invite', async (invite: { id: string; roomId: string; roomName: string; from: string }) => {
@@ -334,12 +423,16 @@ export default function Home() {
       }
     });
     socket.on('error:message', (payload: { message: string }) => showNotice(payload.message));
-    socket.on('connect_error', () => showNotice('ارتباط زنده برقرار نشد؛ اتصال اینترنت را بررسی کنید.'));
+    socket.on('connect_error', (error) => {
+      setRealtimeConnected(false);
+      console.warn('[realtime] connection failed:', error.message);
+    });
     return () => {
       socket.disconnect();
-      socketRef.current = null;
+      if (socketRef.current === socket) socketRef.current = null;
+      setRealtimeConnected(false);
     };
-  }, [token, user, loadRooms, openRoom, showNotice]);
+  }, [token, user, loadRooms, loadPublicPlaylists, openRoom, showNotice, syncRoomSocket]);
 
   useEffect(() => {
     if (!room?.playback.isPlaying) return;
@@ -388,6 +481,9 @@ export default function Home() {
   function logout() {
     socketRef.current?.disconnect();
     window.localStorage.removeItem('chitohear-token');
+    window.localStorage.removeItem('chitohear-active-room');
+    roomRef.current = null;
+    setRealtimeConnected(false);
     setToken('');
     setUser(null);
     setRoom(null);
@@ -576,23 +672,44 @@ export default function Home() {
   function playTrack(track: Track) {
     if (!room) return showNotice('برای پخش، ابتدا وارد یک اتاق شوید.');
     if (!canControl) return showNotice('دسترسی کنترل پخش برای شما غیرفعال است.');
-    socketRef.current?.emit('playback:command', { roomId: room.id, action: 'track', track });
+    const socket = socketRef.current;
+    if (!socket?.connected) return showNotice('اتصال زنده برقرار نیست؛ پس از اتصال دوباره تلاش کنید.');
+    socket.emit('playback:command', { roomId: room.id, action: 'track', track });
   }
 
   function playbackCommand(action: 'play' | 'pause' | 'seek', positionSeconds?: number) {
     if (!room) return;
     if (!canControl) return showNotice('دسترسی کنترل پخش برای شما غیرفعال است.');
-    socketRef.current?.emit('playback:command', {
+    const socket = socketRef.current;
+    if (!socket?.connected) return showNotice('اتصال زنده برقرار نیست؛ پس از اتصال دوباره تلاش کنید.');
+    socket.emit('playback:command', {
       roomId: room.id, action,
       positionSeconds: positionSeconds ?? audioRef.current?.currentTime ?? currentPosition
     });
   }
 
-  async function sendMessage(event: FormEvent) {
+  function sendMessage(event: FormEvent) {
     event.preventDefault();
     if (!chatText.trim() || !room) return;
-    socketRef.current?.emit('chat:send', { roomId: room.id, text: chatText.trim() });
-    setChatText('');
+    const socket = socketRef.current;
+    if (!socket?.connected) return showNotice('پیام ارسال نشد؛ اتصال زنده برقرار نیست.');
+    const text = chatText.trim();
+    const roomId = room.id;
+    socket.timeout(8000).emit(
+      'chat:send',
+      { roomId, text },
+      (error: Error | null, result?: { ok: boolean; error?: string }) => {
+        if (error) {
+          showNotice('سرور تأیید ارسال پیام را نفرستاد؛ دوباره تلاش کنید.');
+          return;
+        }
+        if (!result?.ok) {
+          showNotice(result?.error || 'ارسال پیام انجام نشد.');
+          return;
+        }
+        setChatText((current) => current === text ? '' : current);
+      }
+    );
   }
 
   async function inviteUser(target: OnlineUser) {
@@ -740,7 +857,7 @@ export default function Home() {
             </div>
           ) : (
             <div className="room-view">
-              <div className="room-heading"><div><div className="breadcrumb"><span>فضای من</span><ChevronLeft size={13} /><span>اتاق موسیقی</span></div><h1>{room.name}</h1><div className="room-meta"><span className="live-pill"><i /> LIVE ROOM</span><span><Users size={14} /> {room.members.length} نفر حاضر</span><span className="room-code">کد ورود: <b>{room.code}</b><button onClick={() => { navigator.clipboard.writeText(room.code); showNotice('کد اتاق کپی شد.'); }}>کپی</button></span></div></div><button className="room-more icon-button" onClick={() => { navigator.clipboard.writeText(window.location.origin + '/?join=' + room.code); showNotice('لینک اتاق کپی شد.'); }} title="کپی لینک دعوت"><MoreHorizontal /></button></div>
+              <div className="room-heading"><div><div className="breadcrumb"><span>فضای من</span><ChevronLeft size={13} /><span>اتاق موسیقی</span></div><h1>{room.name}</h1><div className="room-meta"><span className={'live-pill ' + (realtimeConnected ? '' : 'offline')}><i /> {realtimeConnected ? 'LIVE ROOM' : 'در حال اتصال...'}</span><span><Users size={14} /> {room.members.length} نفر حاضر</span><span className="room-code">کد ورود: <b>{room.code}</b><button onClick={() => { navigator.clipboard.writeText(room.code); showNotice('کد اتاق کپی شد.'); }}>کپی</button></span></div></div><button className="room-more icon-button" onClick={() => { navigator.clipboard.writeText(window.location.origin + '/?join=' + room.code); showNotice('لینک اتاق کپی شد.'); }} title="کپی لینک دعوت"><MoreHorizontal /></button></div>
 
               <div className="player-card">
                 <div className="player-topline"><span><span className="equalizer"><i /><i /><i /></span> NOW PLAYING</span><span className="sync-label"><span /> همگام برای همه</span></div>
