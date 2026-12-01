@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { unlink, writeFile } from 'node:fs/promises';
 import cors from 'cors';
 import helmet from 'helmet';
 import bcrypt from 'bcryptjs';
@@ -278,44 +278,108 @@ app.post('/api/invites/:id/accept', auth, asyncRoute(async (req, res) => {
   return res.json({ roomId: invite.roomId });
 }));
 
-app.post('/api/uploads', auth, upload.single('audio'), asyncRoute(async (req, res) => {
+app.post('/api/uploads', auth, (req, _res, next) => {
+  (req as AuthedRequest & { uploadStartedAt?: number }).uploadStartedAt = Date.now();
+  next();
+}, upload.single('audio'), asyncRoute(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'فایل صوتی را انتخاب کنید. فرمت‌های MP3، M4A، AAC، OGG، WAV و FLAC پشتیبانی می‌شوند.' });
 
-  // Keep the upload usable even when the file has no readable tags.
+  const routeStartedAt = Date.now();
+  const uploadStartedAt = (req as AuthedRequest & { uploadStartedAt?: number }).uploadStartedAt ?? routeStartedAt;
+  const receiveMs = Math.max(0, routeStartedAt - uploadStartedAt);
+  const playlistId = typeof req.body?.playlistId === 'string' ? req.body.playlistId.trim() : '';
+  const overrideTitle = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : '';
+  const overrideArtist = typeof req.body?.artist === 'string' ? req.body.artist.trim().slice(0, 120) : '';
+  const overrideCover = typeof req.body?.cover === 'string' ? req.body.cover.trim().slice(0, 2000) : '';
+
+  // Use embedded tags as fallbacks. Duration scanning is deliberately disabled:
+  // it is not needed for playlist metadata and can require reading the whole file.
   let title = path.parse(req.file.originalname).name || 'آهنگ بدون عنوان';
   let artist = '';
-  let cover = '';
+  let cover = overrideCover;
+  let coverPath = '';
+  const metadataStartedAt = Date.now();
 
-  try {
-    const metadata = await parseFile(req.file.path);
-    title = metadata.common.title?.trim() || title;
-    artist = metadata.common.artist?.trim() || '';
+  if (!overrideTitle || !overrideArtist || !overrideCover) {
+    try {
+      const metadata = await parseFile(req.file.path, {
+        duration: false,
+        skipCovers: Boolean(overrideCover)
+      });
+      title = metadata.common.title?.trim() || title;
+      artist = metadata.common.artist?.trim() || '';
 
-    const picture = metadata.common.picture?.[0];
-    const coverExtensions: Record<string, string> = {
-      'image/jpeg': '.jpg',
-      'image/png': '.png',
-      'image/webp': '.webp',
-      'image/gif': '.gif'
-    };
-    const extension = picture ? coverExtensions[picture.format.toLowerCase()] : undefined;
-    if (picture && extension) {
-      const coverFilename = req.file.filename + '.cover' + extension;
-      await writeFile(path.join(uploadDir, coverFilename), picture.data);
-      cover = '/api/uploads/' + coverFilename;
+      const picture = metadata.common.picture?.[0];
+      const coverExtensions: Record<string, string> = {
+        'image/jpeg': '.jpg',
+        'image/png': '.png',
+        'image/webp': '.webp',
+        'image/gif': '.gif'
+      };
+      const extension = picture ? coverExtensions[picture.format.toLowerCase()] : undefined;
+      // Avoid writing unexpectedly large embedded artwork as a second upload.
+      if (picture && extension && picture.data.length <= 2 * 1024 * 1024 && !overrideCover) {
+        const coverFilename = req.file.filename + '.cover' + extension;
+        coverPath = path.join(uploadDir, coverFilename);
+        await writeFile(coverPath, picture.data);
+        cover = '/api/uploads/' + coverFilename;
+      }
+    } catch {
+      // Metadata is optional; the original filename remains the title fallback.
     }
-  } catch {
-    // Metadata is optional; the original filename remains the title fallback.
   }
 
-  return res.status(201).json({
-    track: {
-      title,
-      artist,
-      cover,
-      url: '/api/uploads/' + req.file.filename
+  title = overrideTitle || title;
+  artist = overrideArtist || artist;
+  const metadataMs = Math.max(0, Date.now() - metadataStartedAt);
+
+  let playlist: { id: string; name: string; isPrivate: boolean };
+  if (playlistId) {
+    const ownedPlaylist = await prisma.playlist.findFirst({
+      where: { id: playlistId, userId: req.userId! },
+      select: { id: true, name: true, isPrivate: true }
+    });
+    if (!ownedPlaylist) {
+      await unlink(req.file.path).catch(() => undefined);
+      if (coverPath) await unlink(coverPath).catch(() => undefined);
+      return res.status(404).json({ error: 'پلی‌لیست انتخاب‌شده پیدا نشد.' });
     }
-  });
+    playlist = ownedPlaylist;
+  } else {
+    playlist = await prisma.playlist.create({
+      data: { userId: req.userId!, name: 'موسیقی من', isPrivate: true },
+      select: { id: true, name: true, isPrivate: true }
+    });
+  }
+
+  const databaseStartedAt = Date.now();
+  try {
+    const position = await prisma.playlistTrack.count({ where: { playlistId: playlist.id } });
+    const track = await prisma.playlistTrack.create({
+      data: {
+        playlistId: playlist.id,
+        title,
+        artist: artist || null,
+        url: '/api/uploads/' + req.file.filename,
+        cover: cover || null,
+        position
+      }
+    });
+
+    const databaseMs = Math.max(0, Date.now() - databaseStartedAt);
+    const totalMs = Math.max(0, Date.now() - uploadStartedAt);
+    res.setHeader(
+      'Server-Timing',
+      `receive;dur=${receiveMs}, metadata;dur=${metadataMs}, database;dur=${databaseMs}, total;dur=${totalMs}`
+    );
+    console.info(`[upload] bytes=${req.file.size} receive_ms=${receiveMs} metadata_ms=${metadataMs} database_ms=${databaseMs} total_ms=${totalMs}`);
+
+    return res.status(201).json({ track, playlist });
+  } catch (error) {
+    await unlink(req.file.path).catch(() => undefined);
+    if (coverPath) await unlink(coverPath).catch(() => undefined);
+    throw error;
+  }
 }));
 
 app.get('/api/playlists/public', auth, asyncRoute(async (_req, res) => {
