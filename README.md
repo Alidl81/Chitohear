@@ -42,7 +42,7 @@ For a public HTTPS hostname, first create an A record for a dedicated subdomain 
 
     sudo bash /opt/chitohear/deploy/configure-host-caddy.sh music.chitoproject.ir
 
-This adds a separate reverse-proxy site to the existing host Caddyfile after making a backup, validates the configuration, and reloads Caddy. Do not reuse the apex domain or another hostname that already serves an application.
+The existing VPS uses Xray on port 443 and Caddy on ports 80/9443. The helper adds an isolated site file under /etc/caddy/conf.d, redirects HTTP to HTTPS on port 9443, validates the full Caddy configuration, and reloads Caddy without taking port 443 from Xray. The resulting URL is https://music.chitoproject.ir:9443. Do not reuse the apex domain or another hostname that already serves an application.
 
 ## Audio and rights
 
