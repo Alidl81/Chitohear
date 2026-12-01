@@ -28,7 +28,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-chitohear}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-chitohear}?schema=public
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       UPLOAD_DIR: /data/uploads
-      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-50}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-100}
     volumes:
       - chitohear_uploads:/data/uploads
     depends_on:
