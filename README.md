@@ -34,9 +34,13 @@ The public repository includes deploy/install-vps.sh. On a fresh Ubuntu server, 
     cd Chitohear
     sudo bash deploy/install-vps.sh
 
-The installer installs Docker if needed, generates private secrets, creates persistent volumes, and starts the services. The default gateway listens on port 80. For HTTPS, point a DNS hostname to the VPS, set SITE_ADDRESS to that hostname in /opt/chitohear/.env, optionally set ACME_EMAIL in that file, then run docker compose up -d from /opt/chitohear.
+The installer installs Docker if needed, generates private secrets, creates persistent volumes, and starts the services. To avoid disturbing the existing ChitoProject deployment, the Chitohear gateway binds only to 127.0.0.1:8088; it does not claim host ports 80 or 443.
 
-Do not point chitoproject.ir at this service if it is already used by another app. Use a dedicated subdomain after checking DNS and existing reverse-proxy configuration.
+For a public HTTPS hostname, first create an A record for a dedicated subdomain (for example music.chitoproject.ir) pointing to this VPS. Then run:
+
+    sudo bash /opt/chitohear/deploy/configure-host-caddy.sh music.chitoproject.ir
+
+This adds a separate reverse-proxy site to the existing host Caddyfile after making a backup, validates the configuration, and reloads Caddy. Do not reuse the apex domain or another hostname that already serves an application.
 
 ## Audio and rights
 
