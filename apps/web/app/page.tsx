@@ -72,6 +72,7 @@ export default function Home() {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const socketRef = useRef<Socket | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -114,6 +115,11 @@ export default function Home() {
     setDrawerOpen(false);
     socketRef.current?.emit('room:join', { roomId: id });
   }, [token]);
+
+  useEffect(() => {
+    const inviteCode = new URLSearchParams(window.location.search).get('join');
+    if (inviteCode) { setJoinCode(inviteCode); setDrawerOpen(true); }
+  }, []);
 
   useEffect(() => {
     const savedTheme = window.localStorage.getItem('chitohear-theme');
@@ -203,8 +209,8 @@ export default function Home() {
     const drift = Math.abs(audio.currentTime - currentPosition);
     if (drift > 2.2) audio.currentTime = currentPosition;
     audio.muted = muted;
-    if (room?.playback.isPlaying) audio.play().catch(() => showNotice('برای شروع پخش، یک بار دکمه پخش را لمس کنید.'));
-    else audio.pause();
+    if (room?.playback.isPlaying) audio.play().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true));
+    else { audio.pause(); setAudioBlocked(false); }
   }, [currentTrack?.url, room?.playback.isPlaying, room?.playback.updatedAt, currentPosition, muted, showNotice]);
 
   useEffect(() => {
@@ -475,6 +481,7 @@ export default function Home() {
                 <div className="player-progress"><span>{formatTime(currentPosition)}</span><input aria-label="موقعیت آهنگ" type="range" min="0" max={Math.max(1, audioRef.current?.duration || 240)} value={Math.min(seekPreview || currentPosition, Math.max(1, audioRef.current?.duration || 240))} onChange={(e) => setSeekPreview(Number(e.target.value))} onPointerUp={() => { playbackCommand('seek', seekPreview); setSeekPreview(0); }} onKeyUp={() => { playbackCommand('seek', seekPreview); setSeekPreview(0); }} disabled={!currentTrack || !canControl} /><span>{formatTime(audioRef.current?.duration || 0)}</span></div>
                 <div className="player-controls"><button className="icon-button secondary-control" onClick={() => playbackCommand('seek', Math.max(0, currentPosition - 10))} disabled={!currentTrack || !canControl}><SkipBack size={19} /></button><button className="play-button" onClick={() => playbackCommand(room.playback.isPlaying ? 'pause' : 'play')} disabled={!currentTrack || !canControl}>{room.playback.isPlaying ? <Pause size={23} fill="currentColor" /> : <Play size={23} fill="currentColor" />}</button><button className="icon-button secondary-control" onClick={() => playbackCommand('seek', currentPosition + 10)} disabled={!currentTrack || !canControl}><SkipForward size={19} /></button><button className="icon-button volume-control" onClick={() => setMuted(!muted)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button><button className="add-track-button" onClick={() => setShowTrackForm(!showTrackForm)}><Plus size={16} /> افزودن آهنگ</button></div>
                 {!canControl && <div className="permission-note"><Lock size={13} /> مدیر اتاق دسترسی کنترل پخش را برای شما بسته است.</div>}
+                {audioBlocked && currentTrack && room.playback.isPlaying && <button className="audio-enable" onClick={() => audioRef.current?.play().then(() => setAudioBlocked(false)).catch(() => showNotice('مرورگر اجازه پخش این فایل را نداد.'))}><Volume2 size={14} /> فعال‌سازی صدا در این دستگاه</button>}
                 {showTrackForm && <form className="track-add-panel" onSubmit={(e) => { e.preventDefault(); if (!trackTitle.trim() || !trackUrl.trim()) return showNotice('عنوان و لینک مستقیم آهنگ را وارد کنید.'); playTrack({ title: trackTitle, artist: trackArtist, url: trackUrl, cover: trackCover }); setShowTrackForm(false); setTrackTitle(''); setTrackArtist(''); setTrackUrl(''); setTrackCover(''); }}><div className="form-grid"><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="نام آهنگ" required /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="هنرمند" /><input value={trackUrl} onChange={(e) => setTrackUrl(e.target.value)} placeholder="لینک مستقیم MP3 / Audio" required /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور (اختیاری)" /></div><div className="panel-actions"><button className="ghost-button compact" type="button" onClick={() => setShowTrackForm(false)}>انصراف</button><button className="primary-button compact" disabled={!canControl}>پخش برای همه <Play size={14} /></button></div></form>}
               </div>
 
