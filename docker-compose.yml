@@ -57,6 +57,7 @@ services:
       - "127.0.0.1:8088:80"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - chitohear_uploads:/data/uploads:ro
       - chitohear_caddy_data:/data
       - chitohear_caddy_config:/config
     depends_on: [web, api]
