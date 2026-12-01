@@ -12,6 +12,7 @@ jobs:
     env:
       DATABASE_URL: postgresql://test:test@localhost:5432/chitohear?schema=public
       JWT_SECRET: ci-only-secret-value-that-is-long-enough-for-tests
+      POSTGRES_PASSWORD: ci-postgres-password
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -23,3 +24,5 @@ jobs:
       - run: pnpm install --no-frozen-lockfile
       - run: pnpm --filter @chitohear/api exec prisma generate
       - run: pnpm build
+      - run: docker compose config --quiet
+      - run: docker compose build
