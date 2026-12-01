@@ -11,11 +11,11 @@ fi
 
 if ! command -v docker >/dev/null 2>&1; then
   apt-get update
-  apt-get install -y ca-certificates curl git openssl docker.io docker-compose-v2
+  apt-get install -y ca-certificates curl git openssl iproute2 docker.io docker-compose-v2
   systemctl enable --now docker
 else
   apt-get update
-  apt-get install -y git openssl
+  apt-get install -y git openssl curl ca-certificates iproute2
 fi
 
 if ! docker compose version >/dev/null 2>&1; then
@@ -49,6 +49,18 @@ SITE_ADDRESS=:80
 EOF
   chmod 600 .env
   echo "Created a private .env with generated database and JWT secrets."
+fi
+
+
+if command -v ss >/dev/null 2>&1; then
+  if [[ -z "$(docker compose ps -a -q gateway 2>/dev/null || true)" ]] && ss -H -ltn "sport = :8088" | grep -q .; then
+    echo "TCP port 8088 is already occupied; free it before installing Chitohear." >&2
+    exit 1
+  fi
+  if [[ -z "$(docker compose ps -a -q db 2>/dev/null || true)" ]] && ss -H -ltn "sport = :55432" | grep -q .; then
+    echo "TCP port 55432 is already occupied; free it or change CHITOHEAR_POSTGRES_PORT." >&2
+    exit 1
+  fi
 fi
 
 docker compose up -d --build

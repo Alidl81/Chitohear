@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: chitohear-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -25,4 +29,5 @@ jobs:
       - run: pnpm --filter @chitohear/api exec prisma generate
       - run: pnpm build
       - run: docker compose config --quiet
+      - run: bash -n deploy/*.sh
       - run: docker compose build
