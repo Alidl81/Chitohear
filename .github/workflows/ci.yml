@@ -32,6 +32,8 @@ jobs:
       - run: bash -n deploy/*.sh
       - run: docker compose build
       - run: docker compose up -d
+      - name: Validate Caddy gateway configuration
+        run: docker compose exec -T gateway caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
       - name: Smoke test API through gateway
         run: |
           for attempt in $(seq 1 30); do
@@ -59,12 +61,19 @@ jobs:
           TOKEN=$(node -e "process.stdout.write(JSON.parse(process.argv[1]).token)" "$REGISTER_JSON")
           UPLOAD_SECONDS=$(curl --max-time 30 --silent --show-error --dump-header /tmp/chitohear-upload-headers.txt --output /tmp/chitohear-upload-response.json --write-out '%{time_total}' -X POST http://127.0.0.1:8088/api/uploads -H "Authorization: Bearer $TOKEN" -F "audio=@/tmp/chitohear-ci-upload.wav;type=audio/wav" -F "title=CI Upload Test")
           node -e "const d=JSON.parse(require('node:fs').readFileSync('/tmp/chitohear-upload-response.json','utf8')); if (!d.track?.id || !d.playlist?.id || d.track.title !== 'CI Upload Test') process.exit(1); console.log('3 MB upload persisted:', d.track.id, 'playlist:', d.playlist.id)"
+          TRACK_URL=$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync('/tmp/chitohear-upload-response.json','utf8')).track.url)")
+          curl --max-time 10 --silent --show-error --dump-header /tmp/chitohear-range-headers.txt --output /tmp/chitohear-range.bin -H 'Range: bytes=0-1023' "http://127.0.0.1:8088$TRACK_URL"
+          grep -q '206 Partial Content' /tmp/chitohear-range-headers.txt
+          test "$(wc -c < /tmp/chitohear-range.bin)" -eq 1024
+          grep -qi 'max-age=31536000' /tmp/chitohear-range-headers.txt
           grep -qi '^Server-Timing: receive;dur=' /tmp/chitohear-upload-headers.txt
           echo "3 MB upload request completed in ${UPLOAD_SECONDS}s"
           PLAYLIST_JSON=$(curl --max-time 10 -fsS -X POST http://127.0.0.1:8088/api/playlists -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name":"Selected Playlist","isPrivate":true}')
           PLAYLIST_ID=$(node -e "process.stdout.write(JSON.parse(process.argv[1]).playlist.id)" "$PLAYLIST_JSON")
           curl --max-time 30 --silent --show-error --fail --output /tmp/chitohear-selected-upload.json -X POST http://127.0.0.1:8088/api/uploads -H "Authorization: Bearer $TOKEN" -F "audio=@/tmp/chitohear-ci-upload.wav;type=audio/wav" -F "playlistId=$PLAYLIST_ID" -F "title=Selected Playlist Upload"
           PLAYLIST_ID="$PLAYLIST_ID" node -e "const d=JSON.parse(require('node:fs').readFileSync('/tmp/chitohear-selected-upload.json','utf8')); if (!d.track?.id || d.playlist?.id !== process.env.PLAYLIST_ID) process.exit(1); console.log('Existing playlist upload persisted:', d.track.id)"
+      - name: Smoke test live rooms, chat, playlists, and reconnect recovery
+        run: node apps/web/scripts/smoke-realtime.mjs
       - name: Stop test containers
         if: always()
         run: docker compose down -v
