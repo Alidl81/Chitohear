@@ -88,6 +88,8 @@ input { color: var(--text); }
 .topbar-caption { color: var(--muted-2); font-size: 9px; letter-spacing: 1.7px; font-weight: 700; }
 .online-indicator { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; }
 .online-indicator i, .live-dot, .live-pill i, .sync-label span, .member-status i { width: 7px; height: 7px; display: inline-block; border-radius: 50%; background: #48d49b; box-shadow: 0 0 10px rgba(72,212,155,.6); }
+.live-pill.offline { color: var(--muted-2); }
+.live-pill.offline i { background: #e2a35a; box-shadow: 0 0 8px rgba(226,163,90,.35); }
 .icon-button { border: 1px solid transparent; background: transparent; color: var(--muted); width: 36px; height: 36px; display: grid; place-items: center; border-radius: 11px; transition: .2s; }
 .icon-button:hover { color: var(--text); background: var(--panel-alt); border-color: var(--line); }
 .theme-toggle { border: 1px solid var(--line); }
