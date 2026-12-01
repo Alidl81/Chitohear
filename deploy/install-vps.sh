@@ -19,9 +19,10 @@ else
 fi
 
 if ! docker compose version >/dev/null 2>&1; then
-  echo "Docker Compose v2 is required. Install docker-compose-v2 and rerun."
-  exit 1
+  apt-get update
+  apt-get install -y docker-compose-v2
 fi
+systemctl enable --now docker
 
 if [[ -d "$APP_DIR/.git" ]]; then
   git -C "$APP_DIR" pull --ff-only
