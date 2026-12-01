@@ -393,7 +393,45 @@ input { color: var(--text); }
 .track-add-panel .room-file-pick:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255,130,65,.09); }
 
 
-/* Water-drop reveal for the light/dark theme switch. */
+/* Water-drop theme transition: use a real old/new page snapshot in modern Chromium. */
+::view-transition-group(root) {
+  animation-duration: 1480ms;
+  isolation: isolate;
+}
+
+::view-transition-image-pair(root) {
+  isolation: isolate;
+}
+
+::view-transition-old(root) {
+  animation: none;
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
+  animation: theme-drop-reveal 1480ms cubic-bezier(.16, .82, .22, 1) both;
+  clip-path: circle(0 at var(--theme-reveal-x, 50vw) var(--theme-reveal-y, 50vh));
+  filter: drop-shadow(0 0 18px var(--theme-reveal-glow, rgba(124, 157, 248, .5)));
+  will-change: clip-path, filter;
+}
+
+@keyframes theme-drop-reveal {
+  0% {
+    clip-path: circle(0 at var(--theme-reveal-x, 50vw) var(--theme-reveal-y, 50vh));
+    filter: drop-shadow(0 0 18px var(--theme-reveal-glow, rgba(124, 157, 248, .5)));
+  }
+  62% {
+    clip-path: circle(92vmax at var(--theme-reveal-x, 50vw) var(--theme-reveal-y, 50vh));
+    filter: drop-shadow(0 0 12px var(--theme-reveal-glow, rgba(124, 157, 248, .5)));
+  }
+  100% {
+    clip-path: circle(160vmax at var(--theme-reveal-x, 50vw) var(--theme-reveal-y, 50vh));
+    filter: drop-shadow(0 0 0 transparent);
+  }
+}
+
+/* Fallback water-drop reveal for browsers without the View Transitions API. */
 .theme-ripple {
   position: fixed;
   inset: 0;
@@ -401,39 +439,57 @@ input { color: var(--text); }
   overflow: hidden;
   pointer-events: none;
   clip-path: circle(0 at var(--ripple-x) var(--ripple-y));
-  background: radial-gradient(
-    circle at var(--ripple-x) var(--ripple-y),
-    var(--ripple-highlight) 0%,
-    var(--ripple-base) 36%,
-    var(--ripple-base) 100%
-  );
-  animation: theme-water-fill 920ms cubic-bezier(.16, 1, .3, 1) forwards;
+  background:
+    radial-gradient(ellipse at 48% -15%, var(--ripple-ambient), transparent 38%),
+    radial-gradient(
+      circle at var(--ripple-x) var(--ripple-y),
+      var(--ripple-highlight) 0%,
+      var(--ripple-base) 36%,
+      var(--ripple-base) 100%
+    );
+  animation: theme-water-fill 1480ms cubic-bezier(.16, .82, .22, 1) forwards;
   will-change: clip-path;
 }
 
 .theme-ripple.to-light {
   --ripple-base: #eef0f4;
-  --ripple-highlight: rgba(255, 255, 255, .94);
-  --ripple-ring: rgba(124, 157, 248, .5);
+  --ripple-highlight: rgba(255, 255, 255, .96);
+  --ripple-ambient: rgba(130, 150, 210, .12);
+  --ripple-ring: rgba(124, 157, 248, .58);
 }
 
 .theme-ripple.to-dark {
   --ripple-base: #080c17;
-  --ripple-highlight: rgba(45, 69, 117, .9);
-  --ripple-ring: rgba(255, 138, 61, .56);
+  --ripple-highlight: rgba(45, 69, 117, .92);
+  --ripple-ambient: rgba(42, 63, 107, .24);
+  --ripple-ring: rgba(255, 138, 61, .64);
+}
+
+.theme-ripple::before {
+  content: "";
+  position: absolute;
+  left: var(--ripple-x);
+  top: var(--ripple-y);
+  width: 18px;
+  height: 24px;
+  border-radius: 55% 45% 60% 40%;
+  background: radial-gradient(ellipse at 32% 24%, rgba(255, 255, 255, .96), var(--ripple-ring) 72%);
+  box-shadow: 0 0 24px var(--ripple-ring);
+  transform: translate(-50%, -50%) rotate(28deg) scale(.3);
+  animation: theme-water-drop 620ms cubic-bezier(.16, 1, .3, 1) forwards;
 }
 
 .theme-ripple-ring {
   position: absolute;
   left: var(--ripple-x);
   top: var(--ripple-y);
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border: 1.5px solid var(--ripple-ring);
   border-radius: 50%;
   box-shadow: 0 0 28px var(--ripple-ring), inset 0 0 12px var(--ripple-ring);
   transform: translate(-50%, -50%) scale(.3);
-  animation: theme-water-ring 920ms cubic-bezier(.16, 1, .3, 1) forwards;
+  animation: theme-water-ring 1480ms cubic-bezier(.16, .82, .22, 1) forwards;
 }
 
 @keyframes theme-water-fill {
@@ -443,12 +499,21 @@ input { color: var(--text); }
 
 @keyframes theme-water-ring {
   0% { opacity: .9; transform: translate(-50%, -50%) scale(.3); }
-  100% { opacity: 0; transform: translate(-50%, -50%) scale(110); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(130); }
+}
+
+@keyframes theme-water-drop {
+  0% { opacity: .95; transform: translate(-50%, -50%) rotate(28deg) scale(.3); }
+  55% { opacity: .8; transform: translate(-50%, -50%) rotate(4deg) scale(1.35); }
+  100% { opacity: 0; transform: translate(-50%, -50%) rotate(-12deg) scale(1.8); }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* Keep the requested transition perceptible without a long motion sequence. */
+  ::view-transition-new(root),
   .theme-ripple,
-  .theme-ripple-ring {
-    animation-duration: .01ms !important;
+  .theme-ripple-ring,
+  .theme-ripple::before {
+    animation-duration: 720ms !important;
   }
 }
