@@ -40,23 +40,40 @@ app.use(cors({ origin: origins, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
 app.use('/api/uploads', express.static(uploadDir, { fallthrough: false, maxAge: '7d' }));
 
+const audioExtensions: Record<string, string> = {
+  '.mp3': '.mp3', '.m4a': '.m4a', '.mp4': '.m4a', '.aac': '.aac',
+  '.ogg': '.ogg', '.oga': '.oga', '.wav': '.wav', '.flac': '.flac',
+  '.webm': '.webm', '.opus': '.opus', '.3gp': '.3gp'
+};
+const audioMimeTypes = new Set([
+  'audio/mpeg', 'audio/mp4', 'audio/m4a', 'audio/x-m4a',
+  'audio/aac', 'audio/x-aac', 'audio/ogg', 'application/ogg',
+  'audio/wav', 'audio/x-wav', 'audio/flac', 'audio/x-flac',
+  'audio/webm', 'audio/opus', 'audio/3gpp'
+]);
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, uploadDir),
   filename: (_req, file, cb) => {
-    const extByMime: Record<string, string> = {
-      'audio/mpeg': '.mp3', 'audio/mp4': '.m4a', 'audio/aac': '.aac',
-      'audio/ogg': '.ogg', 'audio/wav': '.wav', 'audio/x-wav': '.wav',
-      'audio/flac': '.flac', 'audio/webm': '.webm'
-    };
-    cb(null, Date.now() + '-' + randomBytes(8).toString('hex') + (extByMime[file.mimetype] || '.audio'));
+    const originalExtension = path.extname(file.originalname).toLowerCase();
+    const extension = audioExtensions[originalExtension] || ({
+      'audio/mpeg': '.mp3', 'audio/mp4': '.m4a', 'audio/m4a': '.m4a',
+      'audio/x-m4a': '.m4a', 'audio/aac': '.aac', 'audio/x-aac': '.aac',
+      'audio/ogg': '.ogg', 'application/ogg': '.ogg',
+      'audio/wav': '.wav', 'audio/x-wav': '.wav',
+      'audio/flac': '.flac', 'audio/x-flac': '.flac',
+      'audio/webm': '.webm', 'audio/opus': '.opus', 'audio/3gpp': '.3gp'
+    } as Record<string, string>)[file.mimetype] || '.audio';
+    cb(null, Date.now() + '-' + randomBytes(8).toString('hex') + extension);
   }
 });
 const upload = multer({
   storage,
-  limits: { fileSize: Number(process.env.MAX_UPLOAD_MB || 50) * 1024 * 1024, files: 1 },
+  limits: { fileSize: Number(process.env.MAX_UPLOAD_MB || 100) * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
-    const allowed = ['audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/flac', 'audio/webm'];
-    cb(null, allowed.includes(file.mimetype));
+    const extension = path.extname(file.originalname).toLowerCase();
+    const acceptedByExtension = Object.prototype.hasOwnProperty.call(audioExtensions, extension);
+    if (audioMimeTypes.has(file.mimetype) || acceptedByExtension) return cb(null, true);
+    return cb(new multer.MulterError('LIMIT_UNEXPECTED_FILE', file.fieldname));
   }
 });
 
@@ -259,7 +276,7 @@ app.post('/api/invites/:id/accept', auth, asyncRoute(async (req, res) => {
 }));
 
 app.post('/api/uploads', auth, upload.single('audio'), asyncRoute(async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'فایل صوتی معتبر انتخاب کنید.' });
+  if (!req.file) return res.status(400).json({ error: 'فایل صوتی را انتخاب کنید. فرمت‌های MP3، M4A، AAC، OGG، WAV و FLAC پشتیبانی می‌شوند.' });
 
   // Keep the upload usable even when the file has no readable tags.
   let title = path.parse(req.file.originalname).name || 'آهنگ بدون عنوان';
@@ -446,7 +463,8 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   if (err?.name === 'ZodError') return res.status(400).json({ error: 'اطلاعات واردشده معتبر نیست.', details: err.issues });
   if (err?.code === 'P2002') return res.status(409).json({ error: 'این مقدار قبلاً ثبت شده است.' });
   if (err?.code === 'P2025') return res.status(404).json({ error: 'مورد درخواستی پیدا نشد.' });
-  if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'حجم فایل از حد مجاز بیشتر است.' });
+  if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'حجم فایل از حد مجاز بیشتر است. حداکثر حجم مجاز ۱۰۰ مگابایت است.' });
+  if (err instanceof multer.MulterError && err.code === 'LIMIT_UNEXPECTED_FILE') return res.status(415).json({ error: 'فرمت فایل پشتیبانی نمی‌شود. فایل MP3، M4A، AAC، OGG، WAV یا FLAC انتخاب کنید.' });
   console.error(err);
   return res.status(500).json({ error: 'خطای داخلی سرور رخ داد.' });
 });
