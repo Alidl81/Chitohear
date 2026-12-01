@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chitohear-shell-v1';
+const CACHE_NAME = 'chitohear-shell-v2';
 const PRECACHE_URLS = [
   '/',
   '/offline.html',
@@ -42,7 +42,7 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     event.respondWith((async () => {
       try {
-        const response = await fetch(request);
+        const response = await fetch(new Request(request, { cache: 'no-store' }));
         if (response && response.ok) {
           const cache = await caches.open(CACHE_NAME);
           await cache.put(request, response.clone());
