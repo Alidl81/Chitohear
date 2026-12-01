@@ -180,6 +180,7 @@ export default function Home() {
   const [muted, setMuted] = useState(false);
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const [joinedRoomId, setJoinedRoomId] = useState('');
   const socketRef = useRef<Socket | null>(null);
   const roomRef = useRef<Room | null>(null);
   const bootStartedRef = useRef(false);
@@ -229,16 +230,22 @@ export default function Home() {
   roomRef.current = room;
 
   const syncRoomSocket = useCallback((roomId: string, socket = socketRef.current) => {
-    if (!socket?.connected) return;
+    if (!socket?.connected) {
+      setJoinedRoomId('');
+      return;
+    }
+    setJoinedRoomId('');
     socket.timeout(8000).emit(
       'room:join',
       { roomId },
       (error: Error | null, result?: { ok: boolean; room?: Room; error?: string }) => {
         if (error) {
+          setJoinedRoomId('');
           showNotice('اتصال زنده به اتاق پاسخ نداد؛ دوباره تلاش می‌کنیم.');
           return;
         }
         if (!result?.ok || !result.room) {
+          setJoinedRoomId('');
           if (roomRef.current?.id === roomId) {
             roomRef.current = null;
             setRoom(null);
@@ -250,6 +257,7 @@ export default function Home() {
         if (roomRef.current?.id !== roomId) return;
         roomRef.current = result.room;
         setRoom(result.room);
+        setJoinedRoomId(roomId);
         window.localStorage.setItem('chitohear-active-room', roomId);
       }
     );
@@ -259,6 +267,7 @@ export default function Home() {
     const data = await request<{ room: Room }>('/rooms/' + id, authToken);
     roomRef.current = data.room;
     setRoom(data.room);
+    setJoinedRoomId('');
     window.localStorage.setItem('chitohear-active-room', id);
     setDrawerOpen(false);
     syncRoomSocket(id);
@@ -367,6 +376,7 @@ export default function Home() {
     });
     socket.on('disconnect', (reason) => {
       setRealtimeConnected(false);
+      setJoinedRoomId('');
       console.info('[realtime] disconnected:', reason);
     });
     socket.on('presence:update', (users: OnlineUser[]) => setOnline(users));
@@ -401,6 +411,7 @@ export default function Home() {
       if (payload.roomId !== roomRef.current?.id) return;
       if (payload.userId === user.id) {
         roomRef.current = null;
+        setJoinedRoomId('');
         window.localStorage.removeItem('chitohear-active-room');
         setRoom(null);
         showNotice('از اتاق خارج شدید.');
@@ -484,6 +495,7 @@ export default function Home() {
     window.localStorage.removeItem('chitohear-active-room');
     roomRef.current = null;
     setRealtimeConnected(false);
+    setJoinedRoomId('');
     setToken('');
     setUser(null);
     setRoom(null);
@@ -673,7 +685,7 @@ export default function Home() {
     if (!room) return showNotice('برای پخش، ابتدا وارد یک اتاق شوید.');
     if (!canControl) return showNotice('دسترسی کنترل پخش برای شما غیرفعال است.');
     const socket = socketRef.current;
-    if (!socket?.connected) return showNotice('اتصال زنده برقرار نیست؛ پس از اتصال دوباره تلاش کنید.');
+    if (!socket?.connected || joinedRoomId !== room.id) return showNotice('اتصال شما هنوز به اتاق وصل نشده است؛ لحظه‌ای صبر کنید.');
     socket.emit('playback:command', { roomId: room.id, action: 'track', track });
   }
 
@@ -681,7 +693,7 @@ export default function Home() {
     if (!room) return;
     if (!canControl) return showNotice('دسترسی کنترل پخش برای شما غیرفعال است.');
     const socket = socketRef.current;
-    if (!socket?.connected) return showNotice('اتصال زنده برقرار نیست؛ پس از اتصال دوباره تلاش کنید.');
+    if (!socket?.connected || joinedRoomId !== room.id) return showNotice('اتصال شما هنوز به اتاق وصل نشده است؛ لحظه‌ای صبر کنید.');
     socket.emit('playback:command', {
       roomId: room.id, action,
       positionSeconds: positionSeconds ?? audioRef.current?.currentTime ?? currentPosition
@@ -692,7 +704,7 @@ export default function Home() {
     event.preventDefault();
     if (!chatText.trim() || !room) return;
     const socket = socketRef.current;
-    if (!socket?.connected) return showNotice('پیام ارسال نشد؛ اتصال زنده برقرار نیست.');
+    if (!socket?.connected || joinedRoomId !== room.id) return showNotice('پیام ارسال نشد؛ اتصال شما هنوز به اتاق وصل نشده است.');
     const text = chatText.trim();
     const roomId = room.id;
     socket.timeout(8000).emit(
@@ -857,7 +869,7 @@ export default function Home() {
             </div>
           ) : (
             <div className="room-view">
-              <div className="room-heading"><div><div className="breadcrumb"><span>فضای من</span><ChevronLeft size={13} /><span>اتاق موسیقی</span></div><h1>{room.name}</h1><div className="room-meta"><span className={'live-pill ' + (realtimeConnected ? '' : 'offline')}><i /> {realtimeConnected ? 'LIVE ROOM' : 'در حال اتصال...'}</span><span><Users size={14} /> {room.members.length} نفر حاضر</span><span className="room-code">کد ورود: <b>{room.code}</b><button onClick={() => { navigator.clipboard.writeText(room.code); showNotice('کد اتاق کپی شد.'); }}>کپی</button></span></div></div><button className="room-more icon-button" onClick={() => { navigator.clipboard.writeText(window.location.origin + '/?join=' + room.code); showNotice('لینک اتاق کپی شد.'); }} title="کپی لینک دعوت"><MoreHorizontal /></button></div>
+              <div className="room-heading"><div><div className="breadcrumb"><span>فضای من</span><ChevronLeft size={13} /><span>اتاق موسیقی</span></div><h1>{room.name}</h1><div className="room-meta"><span className={'live-pill ' + (realtimeConnected && joinedRoomId === room.id ? '' : 'offline')}><i /> {realtimeConnected && joinedRoomId === room.id ? 'LIVE ROOM' : 'در حال اتصال...'}</span><span><Users size={14} /> {room.members.length} نفر حاضر</span><span className="room-code">کد ورود: <b>{room.code}</b><button onClick={() => { navigator.clipboard.writeText(room.code); showNotice('کد اتاق کپی شد.'); }}>کپی</button></span></div></div><button className="room-more icon-button" onClick={() => { navigator.clipboard.writeText(window.location.origin + '/?join=' + room.code); showNotice('لینک اتاق کپی شد.'); }} title="کپی لینک دعوت"><MoreHorizontal /></button></div>
 
               <div className="player-card">
                 <div className="player-topline"><span><span className="equalizer"><i /><i /><i /></span> NOW PLAYING</span><span className="sync-label"><span /> همگام برای همه</span></div>
