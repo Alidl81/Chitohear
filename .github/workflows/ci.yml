@@ -42,6 +42,18 @@ jobs:
           done
           docker compose logs --no-color
           exit 1
+      - name: Smoke test 3 MB audio upload and playlist persistence
+        run: |
+          node -e "require('node:fs').writeFileSync('/tmp/chitohear-ci-upload.mp3', Buffer.alloc(3 * 1024 * 1024))"
+          REGISTER_JSON=$(curl --max-time 10 -fsS -X POST http://127.0.0.1:8088/api/auth/register -H 'Content-Type: application/json' -d '{"name":"CI Upload","email":"upload-ci@example.test","password":"ci-upload-test-password"}')
+          TOKEN=$(node -e "process.stdout.write(JSON.parse(process.argv[1]).token)" "$REGISTER_JSON")
+          UPLOAD_SECONDS=$(curl --max-time 30 --silent --show-error --output /tmp/chitohear-upload-response.json --write-out '%{time_total}' -X POST http://127.0.0.1:8088/api/uploads -H "Authorization: Bearer $TOKEN" -F "audio=@/tmp/chitohear-ci-upload.mp3;type=audio/mpeg" -F "title=CI Upload Test")
+          node -e "const d=JSON.parse(require('node:fs').readFileSync('/tmp/chitohear-upload-response.json','utf8')); if (!d.track?.id || !d.playlist?.id || d.track.title !== 'CI Upload Test') process.exit(1); console.log('3 MB upload persisted:', d.track.id, 'playlist:', d.playlist.id)"
+          echo "3 MB upload request completed in ${UPLOAD_SECONDS}s"
+          PLAYLIST_JSON=$(curl --max-time 10 -fsS -X POST http://127.0.0.1:8088/api/playlists -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name":"Selected Playlist","isPrivate":true}')
+          PLAYLIST_ID=$(node -e "process.stdout.write(JSON.parse(process.argv[1]).playlist.id)" "$PLAYLIST_JSON")
+          curl --max-time 30 --silent --show-error --fail --output /tmp/chitohear-selected-upload.json -X POST http://127.0.0.1:8088/api/uploads -H "Authorization: Bearer $TOKEN" -F "audio=@/tmp/chitohear-ci-upload.mp3;type=audio/mpeg" -F "playlistId=$PLAYLIST_ID" -F "title=Selected Playlist Upload"
+          PLAYLIST_ID="$PLAYLIST_ID" node -e "const d=JSON.parse(require('node:fs').readFileSync('/tmp/chitohear-selected-upload.json','utf8')); if (!d.track?.id || d.playlist?.id !== process.env.PLAYLIST_ID) process.exit(1); console.log('Existing playlist upload persisted:', d.track.id)"
       - name: Stop test containers
         if: always()
         run: docker compose down -v
