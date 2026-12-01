@@ -1,6 +1,7 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, MouseEvent } from 'react';
 import { io, Socket } from 'socket.io-client';
 import {
   Activity, Album, ArrowDownToLine, AudioLines, Check, ChevronDown, ChevronLeft,
@@ -57,6 +58,7 @@ export default function Home() {
   const [playbackTick, setPlaybackTick] = useState(0);
   const [activePlaylist, setActivePlaylist] = useState('');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [themeRipple, setThemeRipple] = useState<{ x: number; y: number; nextTheme: 'dark' | 'light' } | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [showTrackForm, setShowTrackForm] = useState(false);
   const [trackTitle, setTrackTitle] = useState('');
@@ -151,6 +153,15 @@ export default function Home() {
     document.documentElement.dataset.theme = theme;
     window.localStorage.setItem('chitohear-theme', theme);
   }, [theme]);
+
+  const startThemeRipple = (event: MouseEvent<HTMLButtonElement>) => {
+    if (themeRipple) return;
+    setThemeRipple({
+      x: event.clientX,
+      y: event.clientY,
+      nextTheme: theme === 'dark' ? 'light' : 'dark'
+    });
+  };
 
   useEffect(() => {
     if (!token || !user) return;
@@ -465,11 +476,27 @@ export default function Home() {
 
   return (
     <main className="app-shell">
+      {themeRipple && (
+        <div
+          aria-hidden="true"
+          className={`theme-ripple ${themeRipple.nextTheme === 'light' ? 'to-light' : 'to-dark'}`}
+          style={{ '--ripple-x': `${themeRipple.x}px`, '--ripple-y': `${themeRipple.y}px` } as CSSProperties}
+          onAnimationEnd={(event) => {
+            if (event.target !== event.currentTarget || !themeRipple) return;
+            document.documentElement.dataset.theme = themeRipple.nextTheme;
+            window.localStorage.setItem('chitohear-theme', themeRipple.nextTheme);
+            setTheme(themeRipple.nextTheme);
+            setThemeRipple(null);
+          }}
+        >
+          <span className="theme-ripple-ring" />
+        </div>
+      )}
       <audio ref={audioRef} preload="metadata" onEnded={() => playbackCommand('pause', 0)} />
       <div className="ambient ambient-a" /><div className="ambient ambient-b" />
       <header className="topbar">
         <div className="topbar-brand"><button className="icon-button mobile-menu" onClick={() => setDrawerOpen(true)} aria-label="باز کردن منو"><Menu /></button><div className="brand-icon small"><Disc3 size={22} /></div><b>Chitohear</b><span className="brand-divider" /><span className="topbar-caption">LISTEN TOGETHER</span></div>
-        <div className="topbar-actions"><div className="online-indicator"><i /> {online.length} آنلاین</div><button className="icon-button theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} aria-label="تغییر پوسته">{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button><button className="profile-chip" onClick={logout}><span className="avatar tiny">{initials(user.name)}</span><span>{user.name}</span><LogOut size={15} /></button></div>
+        <div className="topbar-actions"><div className="online-indicator"><i /> {online.length} آنلاین</div><button className="icon-button theme-toggle" onClick={startThemeRipple} disabled={!!themeRipple} aria-label="تغییر پوسته" aria-busy={!!themeRipple}>{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}</button><button className="profile-chip" onClick={logout}><span className="avatar tiny">{initials(user.name)}</span><span>{user.name}</span><LogOut size={15} /></button></div>
       </header>
 
       <div className="workspace">
