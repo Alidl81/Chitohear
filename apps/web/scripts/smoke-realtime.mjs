@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import { io } from 'socket.io-client';
+
+const origin = process.env.CHITOHEAR_SMOKE_ORIGIN || 'http://127.0.0.1:8088';
+const timeoutMs = 8000;
+
+async function api(path, token, init = {}) {
+  const headers = new Headers(init.headers || {});
+  if (token) headers.set('Authorization', 'Bearer ' + token);
+  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  const response = await fetch(origin + path, { ...init, headers });
+  const raw = await response.text();
+  let data;
+  try { data = raw ? JSON.parse(raw) : {}; } catch { data = {}; }
+  if (!response.ok) throw new Error(`${path} returned HTTP ${response.status}: ${data.error || raw}`);
+  return data;
+}
+
+function waitFor(socket, event, timeout = timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.off(event, onEvent);
+      reject(new Error(`Timed out waiting for Socket.IO event: ${event}`));
+    }, timeout);
+    const onEvent = (...args) => {
+      clearTimeout(timer);
+      resolve(args[0]);
+    };
+    socket.once(event, onEvent);
+  });
+}
+
+function connect(token) {
+  const socket = io(origin, {
+    path: '/socket.io',
+    auth: { token },
+    transports: ['polling', 'websocket'],
+    timeout: 5000,
+    reconnection: true,
+    reconnectionDelay: 100,
+    reconnectionDelayMax: 500
+  });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.disconnect();
+      reject(new Error('Socket.IO connection timed out'));
+    }, timeoutMs);
+    socket.once('connect', () => {
+      clearTimeout(timer);
+      resolve(socket);
+    });
+    socket.once('connect_error', (error) => {
+      clearTimeout(timer);
+      socket.disconnect();
+      reject(error);
+    });
+  });
+}
+
+function emitAck(socket, event, payload) {
+  return new Promise((resolve, reject) => {
+    socket.timeout(timeoutMs).emit(event, payload, (error, result) => {
+      if (error) return reject(new Error(`No acknowledgement for ${event}`));
+      if (!result?.ok) return reject(new Error(result?.error || `${event} failed`));
+      resolve(result);
+    });
+  });
+}
+
+async function main() {
+  const stamp = Date.now();
+  const owner = await api('/api/auth/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ name: 'CI Owner', email: `ci-owner-${stamp}@example.test`, password: 'ci-upload-test-password' })
+  });
+  const guest = await api('/api/auth/register', null, {
+    method: 'POST',
+    body: JSON.stringify({ name: 'CI Guest', email: `ci-guest-${stamp}@example.test`, password: 'ci-upload-test-password' })
+  });
+
+  const created = await api('/api/rooms', owner.token, {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Realtime CI Room' })
+  });
+  const roomId = created.room.id;
+  await api('/api/rooms/join', guest.token, {
+    method: 'POST',
+    body: JSON.stringify({ code: created.room.code })
+  });
+
+  const ownerSocket = await connect(owner.token);
+  const guestSocket = await connect(guest.token);
+  try {
+    const ownerRoom = await emitAck(ownerSocket, 'room:join', { roomId });
+    const guestRoom = await emitAck(guestSocket, 'room:join', { roomId });
+    assert.equal(ownerRoom.room.id, roomId);
+    assert.equal(guestRoom.room.id, roomId);
+
+    const ownerChat = waitFor(ownerSocket, 'chat:new');
+    const guestChat = waitFor(guestSocket, 'chat:new');
+    const chatAck = await emitAck(ownerSocket, 'chat:send', { roomId, text: 'live chat smoke test' });
+    const [ownerMessage, guestMessage] = await Promise.all([ownerChat, guestChat]);
+    assert.equal(chatAck.ok, true);
+    assert.equal(ownerMessage.text, 'live chat smoke test');
+    assert.equal(guestMessage.id, ownerMessage.id);
+
+    const ownerPlaylistEvent = waitFor(ownerSocket, 'playlist:changed');
+    const publicPlaylistEvent = waitFor(guestSocket, 'public-playlists:changed');
+    const createdPlaylist = await api('/api/playlists', owner.token, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Realtime Public CI', isPrivate: false })
+    });
+    await Promise.all([ownerPlaylistEvent, publicPlaylistEvent]);
+
+    const ownerTrackEvent = waitFor(ownerSocket, 'playlist:changed');
+    const publicTrackEvent = waitFor(guestSocket, 'public-playlists:changed');
+    await api(`/api/playlists/${createdPlaylist.playlist.id}/tracks`, owner.token, {
+      method: 'POST',
+      body: JSON.stringify({ title: 'Realtime Track', url: 'https://example.test/realtime.mp3' })
+    });
+    await Promise.all([ownerTrackEvent, publicTrackEvent]);
+
+    const publicData = await api('/api/playlists/public', guest.token);
+    const visiblePlaylist = publicData.playlists.find((item) => item.id === createdPlaylist.playlist.id);
+    assert.ok(visiblePlaylist?.tracks.some((track) => track.title === 'Realtime Track'));
+
+    // Force an unexpected transport loss and verify Socket.IO recovers the room
+    // and delivers a message sent while the guest was disconnected.
+    const disconnected = waitFor(guestSocket, 'disconnect', 5000);
+    const reconnected = waitFor(guestSocket, 'connect', 10000);
+    guestSocket.io.engine.close();
+    await disconnected;
+    const missedMessage = waitFor(guestSocket, 'chat:new', 10000);
+    await emitAck(ownerSocket, 'chat:send', { roomId, text: 'message during reconnect' });
+    await reconnected;
+    const recovered = await missedMessage;
+    assert.equal(recovered.text, 'message during reconnect');
+    await emitAck(guestSocket, 'room:join', { roomId });
+
+    console.log('Realtime smoke test passed: room join, chat acknowledgement, public playlist updates, and reconnect recovery.');
+  } finally {
+    ownerSocket.disconnect();
+    guestSocket.disconnect();
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
