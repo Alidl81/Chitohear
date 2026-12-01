@@ -374,6 +374,34 @@ app.post('/api/playlists/:id/tracks', auth, asyncRoute(async (req, res) => {
   return res.status(201).json({ track });
 }));
 
+app.patch('/api/playlists/:id/tracks/:trackId', auth, asyncRoute(async (req, res) => {
+  const body = z.object({
+    title: z.string().trim().min(1).max(120).optional(),
+    artist: z.string().trim().max(120).nullable().optional(),
+    cover: z.string().trim().max(2000).nullable().optional()
+  }).refine((value) => Object.values(value).some((item) => item !== undefined), {
+    message: 'حداقل یک فیلد برای ویرایش لازم است.'
+  }).parse(req.body);
+
+  const playlist = await prisma.playlist.findFirst({
+    where: { id: String(req.params.id), userId: req.userId! }
+  });
+  if (!playlist) return res.status(404).json({ error: 'پلی‌لیست پیدا نشد.' });
+
+  const ownedTrack = await prisma.playlistTrack.findFirst({
+    where: { id: String(req.params.trackId), playlistId: playlist.id }
+  });
+  if (!ownedTrack) return res.status(404).json({ error: 'آهنگ در این پلی‌لیست پیدا نشد.' });
+
+  const data: { title?: string; artist?: string | null; cover?: string | null } = {};
+  if (body.title !== undefined) data.title = body.title;
+  if (body.artist !== undefined) data.artist = body.artist?.trim() || null;
+  if (body.cover !== undefined) data.cover = body.cover?.trim() || null;
+
+  const track = await prisma.playlistTrack.update({ where: { id: ownedTrack.id }, data });
+  return res.json({ track });
+}));
+
 app.delete('/api/playlists/:id/tracks/:trackId', auth, asyncRoute(async (req, res) => {
   const playlist = await prisma.playlist.findFirst({ where: { id: String(req.params.id), userId: req.userId! } });
   if (!playlist) return res.status(404).json({ error: 'پلی‌لیست پیدا نشد.' });
