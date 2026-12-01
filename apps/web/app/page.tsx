@@ -309,21 +309,39 @@ export default function Home() {
 
   async function addTrackToPlaylist(event: FormEvent) {
     event.preventDefault();
-    if (!activePlaylist) return showNotice('ابتدا یک پلی‌لیست بسازید.');
+    if (!audioFile && !trackUrl.trim()) return showNotice('ابتدا یک فایل صوتی یا لینک مستقیم انتخاب کنید.');
     setBusy(true);
     try {
       let url = trackUrl.trim();
       let title = trackTitle.trim();
+      let artist = trackArtist.trim();
+      let cover = trackCover.trim();
+
       if (audioFile) {
         const form = new FormData();
         form.append('audio', audioFile);
-        const uploadData = await request<{ track: { title: string; url: string } }>('/uploads', token, { method: 'POST', body: form });
+        const uploadData = await request<{ track: { title: string; artist: string; cover: string; url: string } }>('/uploads', token, { method: 'POST', body: form });
         url = uploadData.track.url;
         if (!title) title = uploadData.track.title;
+        if (!artist) artist = uploadData.track.artist;
+        if (!cover) cover = uploadData.track.cover;
       }
-      if (!url || !title) throw new Error('عنوان آهنگ و لینک یا فایل صوتی را وارد کنید.');
-      await request('/playlists/' + activePlaylist + '/tracks', token, {
-        method: 'POST', body: JSON.stringify({ title, artist: trackArtist, url, cover: trackCover })
+
+      if (!url) throw new Error('فایل صوتی یا لینک آهنگ معتبر نیست.');
+      if (!title) throw new Error('برای لینک مستقیم، عنوان آهنگ را وارد کنید.');
+
+      let playlistId = activePlaylist;
+      if (!playlistId) {
+        const created = await request<{ playlist: Playlist }>('/playlists', token, {
+          method: 'POST',
+          body: JSON.stringify({ name: 'موسیقی من', isPrivate: true })
+        });
+        playlistId = created.playlist.id;
+        setActivePlaylist(playlistId);
+      }
+
+      await request('/playlists/' + playlistId + '/tracks', token, {
+        method: 'POST', body: JSON.stringify({ title, artist, url, cover })
       });
       await loadPlaylists(token);
       setTrackTitle(''); setTrackArtist(''); setTrackUrl(''); setTrackCover(''); setAudioFile(null);
@@ -505,7 +523,7 @@ export default function Home() {
         <aside className="right-panel">
           <div className="right-panel-head"><div><span className="eyebrow">YOUR COLLECTION</span><h3>موسیقی من</h3></div><div className="collection-icon"><Album size={19} /></div></div>
           {activePlaylistData ? <div className="active-playlist"><div className="playlist-title-row"><div><b>{activePlaylistData.name}</b><small>{activePlaylistData.tracks.length} آهنگ</small></div><button className="privacy-chip" onClick={() => togglePlaylistPrivacy(activePlaylistData)}>{activePlaylistData.isPrivate ? <><Lock size={12} /> خصوصی</> : <><Users size={12} /> عمومی</>}</button></div><div className="collection-tracks">{activePlaylistData.tracks.map((track, index) => <div className="collection-track" key={track.id}><span className="track-index">{String(index + 1).padStart(2, '0')}</span><button className="track-thumb" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>{track.cover ? <img src={track.cover} alt="" /> : <Music2 size={16} />}</button><button className="track-text" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><b>{track.title}</b><small>{track.artist || 'بدون نام هنرمند'}</small></button><button className="track-play" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={14} fill="currentColor" /></button></div>)}{!activePlaylistData.tracks.length && <div className="collection-empty">هنوز آهنگی اضافه نشده.</div>}</div></div> : <div className="collection-empty large">برای نگهداری آهنگ‌هایت یک پلی‌لیست بساز.</div>}
-          <form className="playlist-track-form" onSubmit={addTrackToPlaylist}><div className="mini-form-title"><Plus size={14} /> افزودن به پلی‌لیست</div><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ" /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" /><input value={trackUrl} onChange={(e) => setTrackUrl(e.target.value)} placeholder="لینک مستقیم فایل صوتی" /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور (اختیاری)" /><label className="file-pick"><Upload size={15} /><span>{audioFile ? audioFile.name : 'یا انتخاب فایل صوتی از دستگاه'}</span><input type="file" accept="audio/*" onChange={(e) => setAudioFile(e.target.files?.[0] || null)} /></label><button className="primary-button full-button compact" disabled={busy || !activePlaylistData}>{busy ? 'در حال افزودن…' : 'ذخیره آهنگ'}<ArrowDownToLine size={15} /></button></form>
+          <form className="playlist-track-form" onSubmit={addTrackToPlaylist}><div className="mini-form-title"><Plus size={14} /> افزودن به پلی‌لیست</div><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری؛ از فایل خوانده می‌شود)" /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" /><input value={trackUrl} onChange={(e) => setTrackUrl(e.target.value)} placeholder="لینک مستقیم فایل صوتی (اختیاری)" /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور (اختیاری)" /><label className="file-pick"><Upload size={15} /><span>{audioFile ? audioFile.name : 'انتخاب فایل صوتی از دستگاه'}</span><input type="file" accept="audio/*" onChange={(e) => setAudioFile(e.target.files?.[0] || null)} /></label><p className="track-metadata-hint">عنوان، هنرمند و کاور اختیاری‌اند؛ اگر وارد نکنی، از اطلاعات داخل فایل استفاده می‌کنیم.</p><button className="primary-button full-button compact" disabled={busy || (!audioFile && !trackUrl.trim())}>{busy ? 'در حال افزودن…' : 'افزودن آهنگ'}<ArrowDownToLine size={15} /></button></form>
           <div className="public-playlists">
             <div className="mini-form-title"><Users size={14} /> پلی‌لیست‌های عمومی</div>
             {publicPlaylists.map((playlist) => <div className="public-playlist" key={playlist.id}>
