@@ -23,7 +23,8 @@ if (process.env.NODE_ENV === 'production' && JWT_SECRET.length < 32) {
   throw new Error('JWT_SECRET must contain at least 32 characters in production');
 }
 
-type AuthedRequest = Request & { userId?: string };
+declare global { namespace Express { interface Request { userId?: string } } }
+type AuthedRequest = Request;
 type OnlineProfile = { id: string; name: string; email: string };
 const onlineProfiles = new Map<string, OnlineProfile>();
 const onlineSockets = new Map<string, Set<string>>();
