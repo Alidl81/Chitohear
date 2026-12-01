@@ -4,11 +4,13 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import cors from 'cors';
 import helmet from 'helmet';
 import bcrypt from 'bcryptjs';
 import jwt, { type JwtPayload } from 'jsonwebtoken';
 import multer from 'multer';
+import { parseFile } from 'music-metadata';
 import { PrismaClient } from '@prisma/client';
 import { Server } from 'socket.io';
 import { z } from 'zod';
@@ -256,10 +258,45 @@ app.post('/api/invites/:id/accept', auth, asyncRoute(async (req, res) => {
   return res.json({ roomId: invite.roomId });
 }));
 
-app.post('/api/uploads', auth, upload.single('audio'), (req: AuthedRequest, res: Response) => {
+app.post('/api/uploads', auth, upload.single('audio'), asyncRoute(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'فایل صوتی معتبر انتخاب کنید.' });
-  return res.status(201).json({ track: { title: path.parse(req.file.originalname).name, url: '/api/uploads/' + req.file.filename } });
-});
+
+  // Keep the upload usable even when the file has no readable tags.
+  let title = path.parse(req.file.originalname).name || 'آهنگ بدون عنوان';
+  let artist = '';
+  let cover = '';
+
+  try {
+    const metadata = await parseFile(req.file.path);
+    title = metadata.common.title?.trim() || title;
+    artist = metadata.common.artist?.trim() || '';
+
+    const picture = metadata.common.picture?.[0];
+    const coverExtensions: Record<string, string> = {
+      'image/jpeg': '.jpg',
+      'image/png': '.png',
+      'image/webp': '.webp',
+      'image/gif': '.gif'
+    };
+    const extension = picture ? coverExtensions[picture.format.toLowerCase()] : undefined;
+    if (picture && extension) {
+      const coverFilename = req.file.filename + '.cover' + extension;
+      await writeFile(path.join(uploadDir, coverFilename), picture.data);
+      cover = '/api/uploads/' + coverFilename;
+    }
+  } catch {
+    // Metadata is optional; the original filename remains the title fallback.
+  }
+
+  return res.status(201).json({
+    track: {
+      title,
+      artist,
+      cover,
+      url: '/api/uploads/' + req.file.filename
+    }
+  });
+}));
 
 app.get('/api/playlists/public', auth, asyncRoute(async (_req, res) => {
   const playlists = await prisma.playlist.findMany({
