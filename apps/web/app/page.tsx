@@ -26,7 +26,7 @@ async function request<T>(path: string, token: string, init: RequestInit = {}): 
   const headers = new Headers(init.headers || {});
   headers.set('Authorization', 'Bearer ' + token);
   if (init.body && !(init.body instanceof FormData)) headers.set('Content-Type', 'application/json');
-  const response = await fetch('/api' + path, { ...init, headers });
+  const response = await fetch((process.env.NEXT_PUBLIC_API_BASE || '') + '/api' + path, { ...init, headers });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'درخواست انجام نشد.');
   return data as T;
@@ -151,7 +151,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!token || !user) return;
-    const socket = io({ path: '/socket.io', auth: { token }, transports: ['websocket', 'polling'] });
+    const socket = io(process.env.NEXT_PUBLIC_SOCKET_URL || undefined, { path: '/socket.io', auth: { token }, transports: ['websocket', 'polling'] });
     socketRef.current = socket;
     socket.on('presence:update', (users: OnlineUser[]) => setOnline(users));
     socket.on('playback:update', (playback: Playback) => {
@@ -204,7 +204,8 @@ export default function Home() {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack?.url) return;
-    const nextSrc = currentTrack.url.startsWith('http') ? currentTrack.url : window.location.origin + currentTrack.url;
+    const apiBase = process.env.NEXT_PUBLIC_API_BASE || window.location.origin;
+    const nextSrc = currentTrack.url.startsWith('http') ? currentTrack.url : apiBase + currentTrack.url;
     if (audio.src !== nextSrc) audio.src = nextSrc;
     const drift = Math.abs(audio.currentTime - currentPosition);
     if (drift > 2.2) audio.currentTime = currentPosition;
