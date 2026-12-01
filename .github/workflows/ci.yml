@@ -44,15 +44,26 @@ jobs:
           exit 1
       - name: Smoke test 3 MB audio upload and playlist persistence
         run: |
-          node -e "require('node:fs').writeFileSync('/tmp/chitohear-ci-upload.mp3', Buffer.alloc(3 * 1024 * 1024))"
+          node - <<'NODE'
+          const fs = require('node:fs');
+          const size = 3 * 1024 * 1024;
+          const dataSize = size - 44;
+          const wav = Buffer.alloc(size);
+          wav.write('RIFF', 0); wav.writeUInt32LE(size - 8, 4); wav.write('WAVE', 8);
+          wav.write('fmt ', 12); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+          wav.writeUInt16LE(2, 22); wav.writeUInt32LE(44100, 24); wav.writeUInt32LE(176400, 28);
+          wav.writeUInt16LE(4, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(dataSize, 40);
+          fs.writeFileSync('/tmp/chitohear-ci-upload.wav', wav);
+          NODE
           REGISTER_JSON=$(curl --max-time 10 -fsS -X POST http://127.0.0.1:8088/api/auth/register -H 'Content-Type: application/json' -d '{"name":"CI Upload","email":"upload-ci@example.test","password":"ci-upload-test-password"}')
           TOKEN=$(node -e "process.stdout.write(JSON.parse(process.argv[1]).token)" "$REGISTER_JSON")
-          UPLOAD_SECONDS=$(curl --max-time 30 --silent --show-error --output /tmp/chitohear-upload-response.json --write-out '%{time_total}' -X POST http://127.0.0.1:8088/api/uploads -H "Authorization: Bearer $TOKEN" -F "audio=@/tmp/chitohear-ci-upload.mp3;type=audio/mpeg" -F "title=CI Upload Test")
+          UPLOAD_SECONDS=$(curl --max-time 30 --silent --show-error --dump-header /tmp/chitohear-upload-headers.txt --output /tmp/chitohear-upload-response.json --write-out '%{time_total}' -X POST http://127.0.0.1:8088/api/uploads -H "Authorization: Bearer $TOKEN" -F "audio=@/tmp/chitohear-ci-upload.wav;type=audio/wav" -F "title=CI Upload Test")
           node -e "const d=JSON.parse(require('node:fs').readFileSync('/tmp/chitohear-upload-response.json','utf8')); if (!d.track?.id || !d.playlist?.id || d.track.title !== 'CI Upload Test') process.exit(1); console.log('3 MB upload persisted:', d.track.id, 'playlist:', d.playlist.id)"
+          grep -qi '^Server-Timing: receive;dur=' /tmp/chitohear-upload-headers.txt
           echo "3 MB upload request completed in ${UPLOAD_SECONDS}s"
           PLAYLIST_JSON=$(curl --max-time 10 -fsS -X POST http://127.0.0.1:8088/api/playlists -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name":"Selected Playlist","isPrivate":true}')
           PLAYLIST_ID=$(node -e "process.stdout.write(JSON.parse(process.argv[1]).playlist.id)" "$PLAYLIST_JSON")
-          curl --max-time 30 --silent --show-error --fail --output /tmp/chitohear-selected-upload.json -X POST http://127.0.0.1:8088/api/uploads -H "Authorization: Bearer $TOKEN" -F "audio=@/tmp/chitohear-ci-upload.mp3;type=audio/mpeg" -F "playlistId=$PLAYLIST_ID" -F "title=Selected Playlist Upload"
+          curl --max-time 30 --silent --show-error --fail --output /tmp/chitohear-selected-upload.json -X POST http://127.0.0.1:8088/api/uploads -H "Authorization: Bearer $TOKEN" -F "audio=@/tmp/chitohear-ci-upload.wav;type=audio/wav" -F "playlistId=$PLAYLIST_ID" -F "title=Selected Playlist Upload"
           PLAYLIST_ID="$PLAYLIST_ID" node -e "const d=JSON.parse(require('node:fs').readFileSync('/tmp/chitohear-selected-upload.json','utf8')); if (!d.track?.id || d.playlist?.id !== process.env.PLAYLIST_ID) process.exit(1); console.log('Existing playlist upload persisted:', d.track.id)"
       - name: Stop test containers
         if: always()
