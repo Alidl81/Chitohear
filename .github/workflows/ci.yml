@@ -31,3 +31,17 @@ jobs:
       - run: docker compose config --quiet
       - run: bash -n deploy/*.sh
       - run: docker compose build
+      - run: docker compose up -d
+      - name: Smoke test API through gateway
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8088/api/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose logs --no-color
+          exit 1
+      - name: Stop test containers
+        if: always()
+        run: docker compose down -v
