@@ -9,3 +9,6 @@ dist
 coverage
 data/uploads/*
 !data/uploads/.gitkeep
+
+!apps/api/.env.example
+!apps/web/.env.local.example
