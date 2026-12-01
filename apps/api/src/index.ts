@@ -573,6 +573,10 @@ io.on('connection', async (socket) => {
         acknowledge?.({ ok: false, error: 'پیام ارسال نشد؛ عضویت در اتاق یا متن پیام را بررسی کنید.' });
         return;
       }
+      if (!socket.rooms.has('room:' + roomId)) {
+        acknowledge?.({ ok: false, error: 'اتصال شما هنوز به اتاق وصل نشده است؛ لحظه‌ای صبر کنید و دوباره بفرستید.' });
+        return;
+      }
 
       const message = await prisma.message.create({
         data: { roomId, userId, text },
@@ -592,6 +596,9 @@ io.on('connection', async (socket) => {
     if (!payload?.roomId) return;
     const member = await roomMember(String(payload.roomId), userId);
     if (!member) return;
+    if (!socket.rooms.has('room:' + String(payload.roomId))) {
+      return socket.emit('error:message', { message: 'اتصال شما هنوز به اتاق وصل نشده است؛ دوباره تلاش کنید.' });
+    }
     if (!member.canControl) return socket.emit('error:message', { message: 'دسترسی کنترل پخش برای شما غیرفعال است.' });
     const room = await prisma.room.findUnique({ where: { id: String(payload.roomId) } });
     if (!room) return;
