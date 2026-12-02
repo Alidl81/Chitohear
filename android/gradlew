@@ -1,0 +1,17 @@
+#!/usr/bin/env sh
+set -eu
+GRADLE_VERSION="8.13"
+CACHE_ROOT="\${GRADLE_USER_HOME:-$HOME/.gradle}/chitohear"
+GRADLE_HOME="$CACHE_ROOT/gradle-$GRADLE_VERSION"
+if [ ! -x "$GRADLE_HOME/bin/gradle" ]; then
+  mkdir -p "$CACHE_ROOT"
+  ZIP_PATH="$CACHE_ROOT/gradle-$GRADLE_VERSION-bin.zip"
+  UNPACK_PATH="$CACHE_ROOT/unpack"
+  curl -fsSL "https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip" -o "$ZIP_PATH"
+  rm -rf "$UNPACK_PATH"
+  mkdir -p "$UNPACK_PATH"
+  unzip -q "$ZIP_PATH" -d "$UNPACK_PATH"
+  mv "$UNPACK_PATH/gradle-$GRADLE_VERSION" "$GRADLE_HOME"
+  rm -rf "$UNPACK_PATH" "$ZIP_PATH"
+fi
+exec "$GRADLE_HOME/bin/gradle" -p "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)" "$@"

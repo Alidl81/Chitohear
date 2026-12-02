@@ -25,6 +25,16 @@ type PublicPlaylist = Playlist & { user: { id: string; name: string } };
 type OnlineUser = { id: string; name: string };
 type UploadProgress = { phase: 'uploading' | 'processing'; percent: number; bytesPerSecond: number };
 type ThemeViewTransition = { finished: Promise<void> };
+type NativePlaybackBridge = {
+  isAvailable: () => boolean;
+  syncSession: (token: string, userId: string, roomId: string) => void;
+  setMuted: (muted: boolean) => void;
+};
+declare global {
+  interface Window {
+    ChitohearAndroid?: NativePlaybackBridge;
+  }
+}
 type ViewTransitionCapableDocument = Document & {
   startViewTransition?: (callback: () => void) => ThemeViewTransition;
 };
@@ -362,6 +372,13 @@ export default function Home() {
   };
 
   useEffect(() => {
+    const bridge = window.ChitohearAndroid;
+    if (!bridge?.isAvailable()) return;
+    bridge.syncSession(token, user?.id || '', room?.id || '');
+    if (token && room?.id) bridge.setMuted(muted);
+  }, [token, user?.id, room?.id, muted]);
+
+  useEffect(() => {
     if (!token || !user) return;
     // Start with polling and upgrade to WebSocket when available. This avoids
     // losing realtime entirely on mobile networks that block WebSocket upgrades.
@@ -465,6 +482,15 @@ export default function Home() {
     const audio = audioRef.current;
     if (!audio) return;
     audio.muted = muted;
+    if (window.ChitohearAndroid?.isAvailable()) {
+      // The Android Media3 foreground service owns playback. Never run a
+      // second HTMLAudio pipeline inside the WebView.
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      setAudioBlocked(false);
+      return;
+    }
     if (!currentTrack?.url) {
       audio.pause();
       audio.removeAttribute('src');
