@@ -42,6 +42,8 @@ model Room {
   currentTrackArtist   String?
   currentTrackUrl      String?
   currentTrackCover    String?
+  currentTrackId       String?
+  currentPlaylistId    String?
   members              RoomMember[]
   messages             Message[]
   invites              RoomInvite[]
