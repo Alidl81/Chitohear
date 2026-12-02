@@ -858,7 +858,7 @@ export default function Home() {
           <span className="theme-ripple-ring" />
         </div>
       )}
-      <audio ref={audioRef} preload="metadata" onEnded={() => playbackCommand('pause', 0)} />
+      <audio ref={audioRef} preload="metadata" onEnded={() => playbackCommand('ended')} />
       <div className="ambient ambient-a" /><div className="ambient ambient-b" />
       <header className="topbar">
         <div className="topbar-brand"><button className="icon-button mobile-menu" onClick={() => setDrawerOpen(true)} aria-label="باز کردن منو"><Menu /></button><div className="brand-icon small"><Disc3 size={22} /></div><b>Chitohear</b><span className="brand-divider" /><span className="topbar-caption">LISTEN TOGETHER</span></div>
@@ -936,8 +936,8 @@ export default function Home() {
                   <div className="turntable-base" />
                 </div>
                 <div className="track-info"><span className="eyebrow">{currentTrack ? 'ON THE TURNTABLE' : 'READY WHEN YOU ARE'}</span><h2>{currentTrack?.title || 'نوبت انتخاب توئه'}</h2><p>{currentTrack?.artist || 'یک آهنگ به اتاق اضافه کن و لحظه را بساز.'}</p></div>
-                <div className="player-progress"><span>{formatTime(currentPosition)}</span><input aria-label="موقعیت آهنگ" type="range" min="0" max={Math.max(1, audioRef.current?.duration || 240)} value={Math.min(seekPreview || currentPosition, Math.max(1, audioRef.current?.duration || 240))} onChange={(e) => setSeekPreview(Number(e.target.value))} onPointerUp={() => { playbackCommand('seek', seekPreview); setSeekPreview(0); }} onKeyUp={() => { playbackCommand('seek', seekPreview); setSeekPreview(0); }} disabled={!currentTrack || !canControl} /><span>{formatTime(audioRef.current?.duration || 0)}</span></div>
-                <div className="player-controls"><button className="icon-button secondary-control" onClick={() => playbackCommand('seek', Math.max(0, currentPosition - 10))} disabled={!currentTrack || !canControl}><SkipBack size={19} /></button><button className="play-button" onClick={() => playbackCommand(room.playback.isPlaying ? 'pause' : 'play')} disabled={!currentTrack || !canControl}>{room.playback.isPlaying ? <Pause size={23} fill="currentColor" /> : <Play size={23} fill="currentColor" />}</button><button className="icon-button secondary-control" onClick={() => playbackCommand('seek', currentPosition + 10)} disabled={!currentTrack || !canControl}><SkipForward size={19} /></button><button className="icon-button volume-control" onClick={() => setMuted(!muted)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button><button className="add-track-button" onClick={() => setShowTrackForm(!showTrackForm)}><Plus size={16} /> انتخاب آهنگ</button></div>
+                <div className="player-progress" dir="ltr"><span>{formatTime(currentPosition)}</span><input dir="ltr" aria-label="موقعیت آهنگ" type="range" min="0" max={Math.max(1, audioRef.current?.duration || 240)} value={Math.min(seekPreview ?? currentPosition, Math.max(1, audioRef.current?.duration || 240))} onChange={(e) => setSeekPreview(Number(e.target.value))} onPointerUp={() => { if (seekPreview !== null) playbackCommand('seek', seekPreview); setSeekPreview(null); }} onKeyUp={() => { if (seekPreview !== null) playbackCommand('seek', seekPreview); setSeekPreview(null); }} disabled={!currentTrack || !canControl} /><span>{formatTime(audioRef.current?.duration || 0)}</span></div>
+                <div className="player-controls" dir="ltr"><button className="icon-button secondary-control" aria-label="آهنگ قبلی" title="آهنگ قبلی" onClick={() => playbackCommand('previous')} disabled={!currentTrack || !canControl}><SkipBack size={19} /></button><button className="play-button" aria-label={room.playback.isPlaying ? 'توقف' : 'پخش'} onClick={() => playbackCommand(room.playback.isPlaying ? 'pause' : 'play')} disabled={!currentTrack || !canControl}>{room.playback.isPlaying ? <Pause size={23} fill="currentColor" /> : <Play size={23} fill="currentColor" />}</button><button className="icon-button secondary-control" aria-label="آهنگ بعدی" title="آهنگ بعدی" onClick={() => playbackCommand('next')} disabled={!currentTrack || !canControl}><SkipForward size={19} /></button><button className="icon-button volume-control" aria-label={muted ? 'فعال کردن صدا' : 'بی‌صدا کردن'} onClick={() => setMuted(!muted)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button><button className="add-track-button" onClick={() => setShowTrackForm(!showTrackForm)}><Plus size={16} /> انتخاب آهنگ</button></div>
                 {!canControl && <div className="permission-note"><Lock size={13} /> مدیر اتاق دسترسی کنترل پخش را برای شما بسته است.</div>}
                 {audioBlocked && currentTrack && room.playback.isPlaying && <button className="audio-enable" onClick={() => audioRef.current?.play().then(() => setAudioBlocked(false)).catch(() => showNotice('مرورگر اجازه پخش این فایل را نداد.'))}><Volume2 size={14} /> فعال‌سازی صدا در این دستگاه</button>}
                 {showTrackForm && <div className="track-add-panel room-library-panel">
@@ -958,7 +958,7 @@ export default function Home() {
                       {roomPlaylistData?.tracks.map((track, index) => <div className="room-library-track" key={track.id}>
                         <span className="track-index">{String(index + 1).padStart(2, '0')}</span>
                         <span className="room-library-track-info"><b>{track.title}</b><small>{track.artist || 'بدون نام هنرمند'}</small></span>
-                        <button className="primary-button compact room-play-saved" disabled={!canControl} onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>
+                        <button className="primary-button compact room-play-saved" disabled={!canControl} onClick={() => playTrack({ id: track.id, playlistId: roomPlaylistData!.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>
                           <Play size={13} /> پخش برای همه
                         </button>
                       </div>)}
@@ -999,9 +999,9 @@ export default function Home() {
             <div className="collection-tracks">
               {activePlaylistData.tracks.map((track, index) => <div className="collection-track" key={track.id}>
                 <span className="track-index">{String(index + 1).padStart(2, '0')}</span>
-                <button className="track-thumb" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>{track.cover ? <img src={track.cover} alt="" /> : <Music2 size={16} />}</button>
-                <button className="track-text" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><b>{track.title}</b><small>{track.artist || 'بدون نام هنرمند'}</small></button>
-                <button className="track-play" aria-label="پخش آهنگ" onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={14} fill="currentColor" /></button>
+                <button className="track-thumb" onClick={() => playTrack({ id: track.id, playlistId: activePlaylistData.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>{track.cover ? <img src={track.cover} alt="" /> : <Music2 size={16} />}</button>
+                <button className="track-text" onClick={() => playTrack({ id: track.id, playlistId: activePlaylistData.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><b>{track.title}</b><small>{track.artist || 'بدون نام هنرمند'}</small></button>
+                <button className="track-play" aria-label="پخش آهنگ" onClick={() => playTrack({ id: track.id, playlistId: activePlaylistData.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={14} fill="currentColor" /></button>
                 <div className="track-manage-actions">
                   <button className="manage-icon" aria-label="ویرایش آهنگ" title="ویرایش آهنگ" onClick={() => editPlaylistTrack(activePlaylistData, track)}><Pencil size={11} /></button>
                   <button className="manage-icon danger" aria-label="حذف آهنگ از پلی‌لیست" title="حذف از پلی‌لیست" onClick={() => deletePlaylistTrack(activePlaylistData, track)}><Trash2 size={11} /></button>
@@ -1015,7 +1015,7 @@ export default function Home() {
             <div className="mini-form-title"><Users size={14} /> پلی‌لیست‌های عمومی</div>
             {publicPlaylists.map((playlist) => <div className="public-playlist" key={playlist.id}>
               <div className="public-playlist-head"><b>{playlist.name}</b><small>از {playlist.user.name}</small></div>
-              {playlist.tracks.slice(0, 3).map((track) => <button className="public-track" key={track.id} onClick={() => playTrack({ title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={11} /><span>{track.title}</span></button>)}
+              {playlist.tracks.slice(0, 3).map((track) => <button className="public-track" key={track.id} onClick={() => playTrack({ id: track.id, playlistId: playlist.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={11} /><span>{track.title}</span></button>)}
             </div>)}
             {!publicPlaylists.length && <p className="empty-mini">هنوز پلی‌لیست عمومی‌ای نیست.</p>}
           </div>
