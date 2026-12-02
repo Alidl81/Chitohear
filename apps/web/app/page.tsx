@@ -14,12 +14,12 @@ import {
 
 type User = { id: string; name: string; email: string };
 type Member = { id: string; name: string; role: string; canControl: boolean };
-type Track = { id?: string; playlistId?: string; title: string; artist?: string; url: string; cover?: string };
+type Track = { id?: string; playlistId?: string; title: string; artist?: string; url: string; cover?: string; durationSeconds?: number };
 type Message = { id: string; text: string; createdAt: string; user: { id: string; name: string } };
 type Playback = { roomId: string; isPlaying: boolean; positionSeconds: number; currentTrack: Track | null; updatedAt: string };
 type Room = { id: string; name: string; code: string; ownerId: string; members: Member[]; messages: Message[]; playback: Playback };
 type RoomSummary = { id: string; name: string; code: string; ownerId: string; members: Member[] };
-type PlaylistTrack = { id: string; playlistId: string; title: string; artist: string | null; url: string; cover: string | null };
+type PlaylistTrack = { id: string; playlistId: string; title: string; artist: string | null; url: string; cover: string | null; durationSeconds?: number | null };
 type Playlist = { id: string; name: string; isPrivate: boolean; tracks: PlaylistTrack[] };
 type PublicPlaylist = Playlist & { user: { id: string; name: string } };
 type OnlineUser = { id: string; name: string };
@@ -188,6 +188,7 @@ export default function Home() {
   const roomRef = useRef<Room | null>(null);
   const bootStartedRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const reportedDurationRef = useRef('');
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -486,6 +487,18 @@ export default function Home() {
         if (sourceChanged || Math.abs(audio.currentTime - target) > 2.2) {
           try { audio.currentTime = target; } catch { /* Wait for the next metadata event. */ }
         }
+
+        const durationKey = [room?.id || '', currentTrack?.id || currentTrack?.url || '', audio.duration.toFixed(3)].join(':');
+        const socket = socketRef.current;
+        if (durationKey !== reportedDurationRef.current && socket?.connected && room?.id && joinedRoomId === room.id && canControl && currentTrack?.url) {
+          socket.emit('playback:duration', {
+            roomId: room.id,
+            trackId: currentTrack.id || null,
+            trackUrl: currentTrack.url,
+            durationSeconds: audio.duration
+          });
+          reportedDurationRef.current = durationKey;
+        }
       }
       if (room?.playback.isPlaying) {
         if (audio.paused) {
@@ -504,7 +517,57 @@ export default function Home() {
       audio.addEventListener('loadedmetadata', syncPlayback, { once: true });
       return () => audio.removeEventListener('loadedmetadata', syncPlayback);
     }
-  }, [currentTrack?.url, room?.playback.isPlaying, room?.playback.updatedAt, currentPosition, muted]);
+  }, [currentTrack?.id, currentTrack?.url, room?.id, room?.playback.isPlaying, room?.playback.updatedAt, currentPosition, muted, joinedRoomId, canControl]);
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || !room) return;
+    const mediaSession = navigator.mediaSession;
+    if (currentTrack) {
+      const artwork = currentTrack.cover
+        ? [{ src: currentTrack.cover.startsWith('http') ? currentTrack.cover : new URL(currentTrack.cover, window.location.origin).href }]
+        : [];
+      mediaSession.metadata = new MediaMetadata({
+        title: currentTrack.title || 'Chitohear',
+        artist: currentTrack.artist || 'Chitohear',
+        album: room.name,
+        artwork
+      });
+    } else {
+      mediaSession.metadata = null;
+    }
+    mediaSession.playbackState = room.playback.isPlaying ? 'playing' : 'paused';
+    const duration = audioRef.current?.duration || currentTrack?.durationSeconds || 0;
+    if (Number.isFinite(duration) && duration > 0) {
+      try {
+        mediaSession.setPositionState({
+          duration,
+          playbackRate: 1,
+          position: Math.min(Math.max(0, currentPosition), duration)
+        });
+      } catch {
+        // Some Android browsers do not expose position state for every media source.
+      }
+    }
+
+    const handlers: MediaSessionAction[] = ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto'];
+    try {
+      mediaSession.setActionHandler('play', () => playbackCommand('play'));
+      mediaSession.setActionHandler('pause', () => playbackCommand('pause'));
+      mediaSession.setActionHandler('previoustrack', () => playbackCommand('previous'));
+      mediaSession.setActionHandler('nexttrack', () => playbackCommand('next'));
+      mediaSession.setActionHandler('seekto', (details) => {
+        if (typeof details.seekTime === 'number') playbackCommand('seek', details.seekTime);
+      });
+    } catch {
+      // Ignore unsupported media-session actions.
+    }
+
+    return () => {
+      for (const action of handlers) {
+        try { mediaSession.setActionHandler(action, null); } catch { /* Ignore unsupported actions. */ }
+      }
+    };
+  }, [room?.id, room?.name, room?.playback.isPlaying, room?.playback.updatedAt, currentTrack?.id, currentTrack?.url, currentTrack?.title, currentTrack?.artist, currentTrack?.cover, currentTrack?.durationSeconds, currentPosition]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
