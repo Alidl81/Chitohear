@@ -157,11 +157,19 @@ async function main() {
     assert.equal(firstPlayback.currentTrack.id, batchUpload.tracks[0].id);
     assert.equal(firstPlayback.isPlaying, true);
 
-    // Every client can report the natural end; the database compare-and-swap
-    // must advance the shared queue only once.
-    const autoAdvanced = waitFor(guestSocket, 'playback:update');
-    ownerSocket.emit('playback:command', { roomId, action: 'ended', expectedTrackId: batchUpload.tracks[0].id });
-    guestSocket.emit('playback:command', { roomId, action: 'ended', expectedTrackId: batchUpload.tracks[0].id });
+    // The server must advance the shared queue from persisted duration even
+    // when no browser sends an "ended" event (for example, while a tab is frozen).
+    const durationSaved = waitFor(guestSocket, 'playback:update');
+    ownerSocket.emit('playback:duration', {
+      roomId,
+      trackId: batchUpload.tracks[0].id,
+      trackUrl: batchUpload.tracks[0].url,
+      durationSeconds: 0.25
+    });
+    const durationSnapshot = await durationSaved;
+    assert.equal(durationSnapshot.currentTrack.id, batchUpload.tracks[0].id);
+
+    const autoAdvanced = waitFor(guestSocket, 'playback:update', 6000);
     const secondPlayback = await autoAdvanced;
     assert.equal(secondPlayback.currentTrack.id, batchUpload.tracks[1].id);
     assert.equal(secondPlayback.isPlaying, true);
