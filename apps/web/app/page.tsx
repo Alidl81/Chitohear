@@ -485,7 +485,11 @@ export default function Home() {
         }
       }
       if (room?.playback.isPlaying) {
-        audio.play().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true));
+        if (audio.paused) {
+          audio.play().then(() => setAudioBlocked(false)).catch((error: DOMException) => {
+            if (error.name !== 'AbortError') setAudioBlocked(true);
+          });
+        }
       } else {
         audio.pause();
         setAudioBlocked(false);
