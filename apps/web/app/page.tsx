@@ -940,7 +940,7 @@ export default function Home() {
                 <div className="player-controls" dir="ltr"><button className="icon-button secondary-control" aria-label="آهنگ قبلی" title="آهنگ قبلی" onClick={() => playbackCommand('previous')} disabled={!currentTrack || !canControl}><SkipBack size={19} /></button><button className="play-button" aria-label={room.playback.isPlaying ? 'توقف' : 'پخش'} onClick={() => playbackCommand(room.playback.isPlaying ? 'pause' : 'play')} disabled={!currentTrack || !canControl}>{room.playback.isPlaying ? <Pause size={23} fill="currentColor" /> : <Play size={23} fill="currentColor" />}</button><button className="icon-button secondary-control" aria-label="آهنگ بعدی" title="آهنگ بعدی" onClick={() => playbackCommand('next')} disabled={!currentTrack || !canControl}><SkipForward size={19} /></button><button className="icon-button volume-control" aria-label={muted ? 'فعال کردن صدا' : 'بی‌صدا کردن'} onClick={() => setMuted(!muted)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button><button className="add-track-button" onClick={() => setShowTrackForm(!showTrackForm)}><Plus size={16} /> انتخاب آهنگ</button></div>
                 {!canControl && <div className="permission-note"><Lock size={13} /> مدیر اتاق دسترسی کنترل پخش را برای شما بسته است.</div>}
                 {audioBlocked && currentTrack && room.playback.isPlaying && <button className="audio-enable" onClick={() => audioRef.current?.play().then(() => setAudioBlocked(false)).catch(() => showNotice('مرورگر اجازه پخش این فایل را نداد.'))}><Volume2 size={14} /> فعال‌سازی صدا در این دستگاه</button>}
-                {showTrackForm && <div className="track-add-panel room-library-panel">
+                <div className={'track-add-panel room-library-panel ' + (showTrackForm ? 'is-open' : '')} aria-hidden={!showTrackForm}>
                   <div className="mini-form-title"><Album size={14} /> انتخاب از پلی‌لیست‌های شخصی و عمومی</div>
                   {playlists.length > 0 || publicPlaylists.length > 0 ? <>
                     <label className="room-playlist-select">
@@ -966,7 +966,7 @@ export default function Home() {
                     </div>
                   </> : <div className="collection-empty">هنوز پلی‌لیستی در دسترس نیست. از بخش «موسیقی من» پلی‌لیست بساز یا یک پلی‌لیست عمومی انتخاب کن.</div>}
                   <div className="panel-actions"><button className="ghost-button compact" type="button" onClick={() => setShowTrackForm(false)}>بستن</button><span className="track-metadata-hint">برای پخش در اتاق، نیازی به آپلود مجدد نیست.</span></div>
-                </div>}
+                </div>
               </div>
 
               <div className="room-lower-grid">
