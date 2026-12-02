@@ -1010,7 +1010,37 @@ export default function Home() {
               {!activePlaylistData.tracks.length && <div className="collection-empty">هنوز آهنگی اضافه نشده.</div>}
             </div>
           </div> : <div className="collection-empty large">برای نگهداری آهنگ‌هایت یک پلی‌لیست بساز.</div>}
-          <form className="playlist-track-form" onSubmit={addTrackToPlaylist}><div className="mini-form-title"><Plus size={14} /> آپلود آهنگ به پلی‌لیست</div><label className="file-pick"><Upload size={15} /><span>{audioFile ? audioFile.name : 'انتخاب فایل صوتی از دستگاه'}</span><input type="file" accept="audio/*,.mp3,.m4a,.aac,.ogg,.oga,.wav,.flac,.webm,.opus" onChange={(e) => setAudioFile(e.target.files?.[0] || null)} /></label><input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری)" /><input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" /><input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور دلخواه (اختیاری)" /><p className="track-metadata-hint">اطلاعات آهنگ اختیاری است؛ در صورت خالی بودن، از Metadata و تصویر داخل فایل استفاده می‌شود.</p><button className="primary-button full-button compact" disabled={busy || !audioFile}>{uploadProgress?.phase === 'uploading' ? 'در حال ارسال ' + uploadProgress.percent + '٪' : uploadProgress?.phase === 'processing' ? 'در حال ذخیره آهنگ…' : 'آپلود و ذخیره آهنگ'}<ArrowDownToLine size={15} /></button>{uploadProgress && <div className="upload-progress" role="status" aria-live="polite"><div className="upload-progress-meta"><span>{uploadProgress.phase === 'uploading' ? 'ارسال فایل به سرور' : 'فایل ارسال شد؛ در حال ثبت در کتابخانه'}</span><b>{uploadProgress.phase === 'uploading' ? formatUploadSpeed(uploadProgress.bytesPerSecond) : 'در حال پردازش'}</b></div><div className="upload-progress-track"><span style={{ width: uploadProgress.percent + '%' }} /></div></div>}</form>
+          <form className="playlist-track-form" onSubmit={addTrackToPlaylist}>
+            <div className="mini-form-title"><Plus size={14} /> آپلود آهنگ به پلی‌لیست</div>
+            <label className="file-pick">
+              <Upload size={15} />
+              <span>{audioFiles.length === 1 ? audioFiles[0].name : audioFiles.length > 1 ? audioFiles.length + ' فایل انتخاب شده' : 'انتخاب یک یا چند فایل صوتی'}</span>
+              <input ref={uploadInputRef} type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.ogg,.oga,.wav,.flac,.webm,.opus" onChange={(e) => setAudioFiles(Array.from(e.target.files || []))} />
+            </label>
+            {audioFiles.length === 1 ? <>
+              <input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری)" />
+              <input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" />
+              <input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور دلخواه (اختیاری)" />
+              <p className="track-metadata-hint">اطلاعات اختیاری است؛ در صورت خالی بودن از Metadata فایل استفاده می‌شود.</p>
+            </> : audioFiles.length > 1
+              ? <p className="track-metadata-hint">تا ۲۰ آهنگ را یک‌جا انتخاب کن؛ عنوان، هنرمند و کاور هر فایل از Metadata خودش خوانده می‌شود.</p>
+              : <p className="track-metadata-hint">می‌توانی تا ۲۰ آهنگ را هم‌زمان انتخاب و در همین پلی‌لیست ذخیره کنی.</p>}
+            <button className="primary-button full-button compact" disabled={busy || !audioFiles.length}>
+              {uploadProgress?.phase === 'uploading'
+                ? 'در حال ارسال ' + uploadProgress.percent + '٪'
+                : uploadProgress?.phase === 'processing'
+                  ? 'در حال ذخیره آهنگ‌ها…'
+                  : audioFiles.length > 1 ? 'آپلود ' + audioFiles.length + ' آهنگ' : 'آپلود و ذخیره آهنگ'}
+              <ArrowDownToLine size={15} />
+            </button>
+            {uploadProgress && <div className="upload-progress" role="status" aria-live="polite">
+              <div className="upload-progress-meta">
+                <span>{uploadProgress.phase === 'uploading' ? 'ارسال فایل‌ها به سرور' : 'فایل‌ها ارسال شدند؛ در حال ثبت در کتابخانه'}</span>
+                <b>{uploadProgress.phase === 'uploading' ? formatUploadSpeed(uploadProgress.bytesPerSecond) : 'در حال پردازش'}</b>
+              </div>
+              <div className="upload-progress-track"><span style={{ width: uploadProgress.percent + '%' }} /></div>
+            </div>}
+          </form>
           <div className="public-playlists">
             <div className="mini-form-title"><Users size={14} /> پلی‌لیست‌های عمومی</div>
             {publicPlaylists.map((playlist) => <div className="public-playlist" key={playlist.id}>
