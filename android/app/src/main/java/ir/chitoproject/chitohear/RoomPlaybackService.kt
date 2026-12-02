@@ -37,6 +37,7 @@ class RoomPlaybackService : MediaSessionService() {
     private var activeTrackId = ""
     private var activeTrackUrl = ""
     private var activeTrackKey = ""
+    private var reportedDurationKey = ""
     private var canControlRoom = false
     private var applyingServerState = false
 
@@ -140,6 +141,9 @@ class RoomPlaybackService : MediaSessionService() {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    reportDuration()
+                }
                 if (playbackState == Player.STATE_ENDED &&
                     !applyingServerState &&
                     canControlRoom
@@ -261,6 +265,7 @@ class RoomPlaybackService : MediaSessionService() {
                 if (socket !== client || update.optString("roomId") != activeRoomId) return@post
                 if (update.optString("userId") == activeUserId) {
                     canControlRoom = update.optBoolean("canControl")
+                    if (canControlRoom) reportDuration()
                 }
             }
         })
@@ -299,6 +304,7 @@ class RoomPlaybackService : MediaSessionService() {
             }
         }
         room.optJSONObject("playback")?.let { applyPlaybackSnapshot(it) }
+        reportDuration()
     }
 
     private fun applyPlaybackSnapshot(playback: JSONObject) {
@@ -319,6 +325,7 @@ class RoomPlaybackService : MediaSessionService() {
 
         if (nextKey != activeTrackKey) {
             activeTrackKey = nextKey
+            reportedDurationKey = ""
             activeTrackId = trackId
             activeTrackUrl = rawUrl
             val metadataBuilder = MediaMetadata.Builder()
@@ -369,6 +376,23 @@ class RoomPlaybackService : MediaSessionService() {
             (if (value.startsWith("/")) value else "/$value")
     }
 
+    private fun reportDuration() {
+        if (!canControlRoom || activeRoomId.isBlank() || activeTrackUrl.isBlank()) return
+        val durationMs = exoPlayer.duration
+        if (durationMs <= 0L || durationMs == C.TIME_UNSET) return
+        val client = socket ?: return
+        if (!client.connected()) return
+        val durationKey = activeTrackKey + ":" + durationMs
+        if (durationKey == reportedDurationKey) return
+        reportedDurationKey = durationKey
+        val payload = JSONObject()
+            .put("roomId", activeRoomId)
+            .put("trackId", if (activeTrackId.isBlank()) JSONObject.NULL else activeTrackId)
+            .put("trackUrl", activeTrackUrl)
+            .put("durationSeconds", durationMs / 1000.0)
+        client.emit("playback:duration", payload)
+    }
+
     private fun sendPlaybackCommand(action: String, positionMs: Long? = null) {
         if (!canControlRoom || activeRoomId.isBlank()) return
         val client = socket ?: return
@@ -391,6 +415,7 @@ class RoomPlaybackService : MediaSessionService() {
         activeTrackId = ""
         activeTrackUrl = ""
         activeTrackKey = ""
+        reportedDurationKey = ""
         if (::exoPlayer.isInitialized) {
             withServerState {
                 exoPlayer.pause()

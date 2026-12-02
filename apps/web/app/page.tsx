@@ -207,6 +207,7 @@ export default function Home() {
   const canControl = !!currentMember?.canControl || isOwner;
   const currentTrack = room?.playback.currentTrack || null;
   const currentPosition = room?.playback.isPlaying ? (room.playback.positionSeconds || 0) + playbackTick : (room?.playback.positionSeconds || 0);
+  const currentDuration = audioRef.current?.duration || currentTrack?.durationSeconds || 0;
 
   const activePlaylistData = useMemo(
     () => playlists.find((playlist) => playlist.id === activePlaylist) || null,
@@ -562,7 +563,7 @@ export default function Home() {
       mediaSession.metadata = null;
     }
     mediaSession.playbackState = room.playback.isPlaying ? 'playing' : 'paused';
-    const duration = audioRef.current?.duration || currentTrack?.durationSeconds || 0;
+    const duration = currentDuration;
     if (Number.isFinite(duration) && duration > 0) {
       try {
         mediaSession.setPositionState({
@@ -1033,7 +1034,7 @@ export default function Home() {
                   <div className="turntable-base" />
                 </div>
                 <div className="track-info"><span className="eyebrow">{currentTrack ? 'ON THE TURNTABLE' : 'READY WHEN YOU ARE'}</span><h2>{currentTrack?.title || 'نوبت انتخاب توئه'}</h2><p>{currentTrack?.artist || 'یک آهنگ به اتاق اضافه کن و لحظه را بساز.'}</p></div>
-                <div className="player-progress" dir="ltr"><span>{formatTime(currentPosition)}</span><input dir="ltr" aria-label="موقعیت آهنگ" type="range" min="0" max={Math.max(1, audioRef.current?.duration || 240)} value={Math.min(seekPreview ?? currentPosition, Math.max(1, audioRef.current?.duration || 240))} onChange={(e) => setSeekPreview(Number(e.target.value))} onPointerUp={() => { if (seekPreview !== null) playbackCommand('seek', seekPreview); setSeekPreview(null); }} onKeyUp={() => { if (seekPreview !== null) playbackCommand('seek', seekPreview); setSeekPreview(null); }} disabled={!currentTrack || !canControl} /><span>{formatTime(audioRef.current?.duration || 0)}</span></div>
+                <div className="player-progress" dir="ltr"><span>{formatTime(currentPosition)}</span><input dir="ltr" aria-label="موقعیت آهنگ" type="range" min="0" max={Math.max(1, currentDuration || 240)} value={Math.min(seekPreview ?? currentPosition, Math.max(1, currentDuration || 240))} onChange={(e) => setSeekPreview(Number(e.target.value))} onPointerUp={() => { if (seekPreview !== null) playbackCommand('seek', seekPreview); setSeekPreview(null); }} onKeyUp={() => { if (seekPreview !== null) playbackCommand('seek', seekPreview); setSeekPreview(null); }} disabled={!currentTrack || !canControl} /><span>{formatTime(currentDuration)}</span></div>
                 <div className="player-controls" dir="ltr"><button className="icon-button secondary-control" aria-label="آهنگ قبلی" title="آهنگ قبلی" onClick={() => playbackCommand('previous')} disabled={!currentTrack || !canControl}><SkipBack size={19} /></button><button className="play-button" aria-label={room.playback.isPlaying ? 'توقف' : 'پخش'} onClick={() => playbackCommand(room.playback.isPlaying ? 'pause' : 'play')} disabled={!currentTrack || !canControl}>{room.playback.isPlaying ? <Pause size={23} fill="currentColor" /> : <Play size={23} fill="currentColor" />}</button><button className="icon-button secondary-control" aria-label="آهنگ بعدی" title="آهنگ بعدی" onClick={() => playbackCommand('next')} disabled={!currentTrack || !canControl}><SkipForward size={19} /></button><button className="icon-button volume-control" aria-label={muted ? 'فعال کردن صدا' : 'بی‌صدا کردن'} onClick={() => setMuted(!muted)}>{muted ? <VolumeX size={18} /> : <Volume2 size={18} />}</button><button className="add-track-button" onClick={() => setShowTrackForm(!showTrackForm)}><Plus size={16} /> انتخاب آهنگ</button></div>
                 {!canControl && <div className="permission-note"><Lock size={13} /> مدیر اتاق دسترسی کنترل پخش را برای شما بسته است.</div>}
                 {audioBlocked && currentTrack && room.playback.isPlaying && <button className="audio-enable" onClick={() => audioRef.current?.play().then(() => setAudioBlocked(false)).catch(() => showNotice('مرورگر اجازه پخش این فایل را نداد.'))}><Volume2 size={14} /> فعال‌سازی صدا در این دستگاه</button>}
