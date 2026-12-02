@@ -677,37 +677,46 @@ export default function Home() {
 
   async function addTrackToPlaylist(event: FormEvent) {
     event.preventDefault();
-    if (!audioFile) return showNotice('ابتدا فایل صوتی را از دستگاه انتخاب کنید.');
+    if (!audioFiles.length) return showNotice('ابتدا یک یا چند فایل صوتی انتخاب کنید.');
     setBusy(true);
     setUploadProgress({ phase: 'uploading', percent: 0, bytesPerSecond: 0 });
     try {
       const form = new FormData();
-      form.append('audio', audioFile);
+      audioFiles.forEach((file) => form.append('audio', file));
       if (activePlaylist) form.append('playlistId', activePlaylist);
-      if (trackTitle.trim()) form.append('title', trackTitle.trim());
-      if (trackArtist.trim()) form.append('artist', trackArtist.trim());
-      if (trackCover.trim()) form.append('cover', trackCover.trim());
+      if (audioFiles.length === 1) {
+        if (trackTitle.trim()) form.append('title', trackTitle.trim());
+        if (trackArtist.trim()) form.append('artist', trackArtist.trim());
+        if (trackCover.trim()) form.append('cover', trackCover.trim());
+      }
 
       const uploadData = await uploadWithProgress<{
         track: PlaylistTrack;
+        tracks?: PlaylistTrack[];
         playlist: { id: string; name: string; isPrivate: boolean };
       }>('/uploads', token, form, setUploadProgress);
+      const uploadedTracks = uploadData.tracks?.length ? uploadData.tracks : [uploadData.track];
 
       setPlaylists((previous) => {
         const exists = previous.some((item) => item.id === uploadData.playlist.id);
-        if (!exists) return [...previous, { ...uploadData.playlist, tracks: [uploadData.track] }];
+        if (!exists) return [...previous, { ...uploadData.playlist, tracks: uploadedTracks }];
         return previous.map((item) => item.id === uploadData.playlist.id
-          ? { ...item, tracks: [...item.tracks, uploadData.track] }
+          ? { ...item, tracks: [...item.tracks, ...uploadedTracks] }
           : item);
       });
       setActivePlaylist(uploadData.playlist.id);
-      if (!uploadData.playlist.isPrivate) void loadPublicPlaylists(token).catch(() => undefined);
+      if (!uploadData.playlist.isPrivate) {
+        await loadPublicPlaylists(token);
+      }
 
       setTrackTitle('');
       setTrackArtist('');
       setTrackCover('');
-      setAudioFile(null);
-      showNotice('آهنگ آپلود و به پلی‌لیست اضافه شد.');
+      setAudioFiles([]);
+      if (uploadInputRef.current) uploadInputRef.current.value = '';
+      showNotice(uploadedTracks.length === 1
+        ? 'آهنگ آپلود و به پلی‌لیست اضافه شد.'
+        : uploadedTracks.length + ' آهنگ آپلود و به پلی‌لیست اضافه شدند.');
     } catch (error) {
       showNotice(error instanceof Error ? error.message : 'آپلود آهنگ انجام نشد.');
     } finally {
@@ -724,14 +733,24 @@ export default function Home() {
     socket.emit('playback:command', { roomId: room.id, action: 'track', track });
   }
 
-  function playbackCommand(action: 'play' | 'pause' | 'seek', positionSeconds?: number) {
+  function playbackCommand(
+    action: 'play' | 'pause' | 'seek' | 'next' | 'previous' | 'ended',
+    positionSeconds?: number
+  ) {
     if (!room) return;
-    if (!canControl) return showNotice('دسترسی کنترل پخش برای شما غیرفعال است.');
+    if (action !== 'ended' && !canControl) return showNotice('دسترسی کنترل پخش برای شما غیرفعال است.');
     const socket = socketRef.current;
-    if (!socket?.connected || joinedRoomId !== room.id) return showNotice('اتصال شما هنوز به اتاق وصل نشده است؛ لحظه‌ای صبر کنید.');
+    if (!socket?.connected || joinedRoomId !== room.id) {
+      if (action !== 'ended') showNotice('اتصال شما هنوز به اتاق وصل نشده است؛ لحظه‌ای صبر کنید.');
+      return;
+    }
     socket.emit('playback:command', {
-      roomId: room.id, action,
-      positionSeconds: positionSeconds ?? audioRef.current?.currentTime ?? currentPosition
+      roomId: room.id,
+      action,
+      ...(positionSeconds !== undefined ? { positionSeconds } : {}),
+      ...(action === 'next' || action === 'previous' || action === 'ended'
+        ? { expectedTrackId: currentTrack?.id, expectedTrackUrl: currentTrack?.url }
+        : {})
     });
   }
 
