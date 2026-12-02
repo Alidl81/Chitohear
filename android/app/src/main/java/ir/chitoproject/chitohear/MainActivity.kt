@@ -19,6 +19,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 
 class MainActivity : Activity() {
     private lateinit var webView: WebView
@@ -27,8 +31,19 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.rgb(9, 13, 25)
-        window.navigationBarColor = Color.rgb(9, 13, 25)
+        // Android 15+ enforces edge-to-edge for targetSdk 35. Keep system
+        // bars transparent and explicitly inset the WebView content below them.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
 
         webView = WebView(this)
         webView.setBackgroundColor(Color.rgb(9, 13, 25))
@@ -103,12 +118,28 @@ class MainActivity : Activity() {
             }
         }
 
-        setContentView(FrameLayout(this).apply {
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.rgb(9, 13, 25))
             addView(webView, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             ))
-        })
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val safeBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                safeBars.left,
+                safeBars.top,
+                safeBars.right,
+                maxOf(safeBars.bottom, ime.bottom)
+            )
+            insets
+        }
+        setContentView(root)
+        ViewCompat.requestApplyInsets(root)
 
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
