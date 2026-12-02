@@ -971,14 +971,34 @@ export default function Home() {
 
               <div className="room-lower-grid">
                 <section className="chat-card">
-                  <div className="card-heading"><div><MessageCircle size={17} /><b>گفت‌وگوی اتاق</b></div><span>{room.messages.length} پیام</span></div>
-                  <div className="chat-messages">{room.messages.map((message) => <div className={'chat-message ' + (message.user.id === user.id ? 'mine' : '')} key={message.id}><span className="avatar chat-avatar">{initials(message.user.name)}</span><div className="message-content"><div className="message-meta"><b>{message.user.id === user.id ? 'شما' : message.user.name}</b><time>{new Date(message.createdAt).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}</time></div><p>{message.text}</p></div></div>)}{!room.messages.length && <div className="chat-empty"><MessageCircle size={24} /><span>اولین پیام این اتاق را تو بفرست.</span></div>}<div ref={chatEndRef} /></div>
-                  <form className="chat-compose" onSubmit={sendMessage}><input value={chatText} onChange={(e) => setChatText(e.target.value)} placeholder="یه چیزی بگو…" maxLength={1200} /><button className="send-button" disabled={!chatText.trim()} aria-label="ارسال پیام"><Send size={17} /></button></form>
+                  <div className="card-heading">
+                    <button className="collapsible-trigger" onClick={() => setChatExpanded((value) => !value)} aria-expanded={chatExpanded}>
+                      <span><MessageCircle size={17} /><b>گفت‌وگوی اتاق</b></span>
+                      <ChevronDown className={chatExpanded ? 'chevron-open' : ''} size={16} />
+                    </button>
+                    <span>{room.messages.length} پیام</span>
+                  </div>
+                  <div className={'collapsible-body ' + (chatExpanded ? 'open' : '')}>
+                    <div className="collapsible-body-inner">
+                      <div className="chat-messages">{room.messages.map((message) => <div className={'chat-message ' + (message.user.id === user.id ? 'mine' : '')} key={message.id}><span className="avatar chat-avatar">{initials(message.user.name)}</span><div className="message-content"><div className="message-meta"><b>{message.user.id === user.id ? 'شما' : message.user.name}</b><time>{new Date(message.createdAt).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}</time></div><p>{message.text}</p></div></div>)}{!room.messages.length && <div className="chat-empty"><MessageCircle size={24} /><span>اولین پیام این اتاق را تو بفرست.</span></div>}<div ref={chatEndRef} /></div>
+                      <form className="chat-compose" onSubmit={sendMessage}><input value={chatText} onChange={(e) => setChatText(e.target.value)} placeholder="یه چیزی بگو…" maxLength={1200} /><button className="send-button" disabled={!chatText.trim()} aria-label="ارسال پیام"><Send size={17} /></button></form>
+                    </div>
+                  </div>
                 </section>
                 <section className="members-card">
-                  <div className="card-heading"><div><Users size={17} /><b>آدم‌های این اتاق</b></div><span>{room.members.length} نفر</span></div>
-                  <div className="member-list">{room.members.map((member) => <div className="member-row" key={member.id}><span className="avatar member-avatar">{initials(member.name)}</span><div className="member-info"><b>{member.name}{member.id === user.id ? ' (شما)' : ''}</b><small>{member.role === 'OWNER' ? 'مدیر اتاق' : 'عضو اتاق'}</small></div>{member.role === 'OWNER' ? <span className="owner-crown"><Shield size={15} /></span> : isOwner ? <div className="member-actions"><button className={'permission-toggle ' + (member.canControl ? 'allowed' : 'blocked')} onClick={() => toggleMemberControl(member)} title={member.canControl ? 'بستن کنترل پخش' : 'فعال کردن کنترل پخش'}>{member.canControl ? <Check size={13} /> : <Lock size={13} />}</button><button className="remove-member" onClick={() => removeMember(member)} title="اخراج از اتاق"><X size={14} /></button></div> : <span className="member-status"><i /></span>}</div>)}</div>
-                  {isOwner && <div className="member-foot"><Shield size={13} /> مدیریت دسترسی اعضا با شماست.</div>}
+                  <div className="card-heading">
+                    <button className="collapsible-trigger" onClick={() => setMembersExpanded((value) => !value)} aria-expanded={membersExpanded}>
+                      <span><Users size={17} /><b>آدم‌های این اتاق</b></span>
+                      <ChevronDown className={membersExpanded ? 'chevron-open' : ''} size={16} />
+                    </button>
+                    <span>{room.members.length} نفر</span>
+                  </div>
+                  <div className={'collapsible-body ' + (membersExpanded ? 'open' : '')}>
+                    <div className="collapsible-body-inner">
+                      <div className="member-list">{room.members.map((member) => <div className="member-row" key={member.id}><span className="avatar member-avatar">{initials(member.name)}</span><div className="member-info"><b>{member.name}{member.id === user.id ? ' (شما)' : ''}</b><small>{member.role === 'OWNER' ? 'مدیر اتاق' : 'عضو اتاق'}</small></div>{member.role === 'OWNER' ? <span className="owner-crown"><Shield size={15} /></span> : isOwner ? <div className="member-actions"><button className={'permission-toggle ' + (member.canControl ? 'allowed' : 'blocked')} onClick={() => toggleMemberControl(member)} title={member.canControl ? 'بستن کنترل پخش' : 'فعال کردن کنترل پخش'}>{member.canControl ? <Check size={13} /> : <Lock size={13} />}</button><button className="remove-member" onClick={() => removeMember(member)} title="اخراج از اتاق"><X size={14} /></button></div> : <span className="member-status"><i /></span>}</div>)}</div>
+                      {isOwner && <div className="member-foot"><Shield size={13} /> مدیریت دسترسی اعضا با شماست.</div>}
+                    </div>
+                  </div>
                 </section>
               </div>
             </div>
