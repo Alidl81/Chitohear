@@ -12,6 +12,7 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -22,6 +23,7 @@ import io.socket.emitter.Emitter
 import org.json.JSONObject
 import kotlin.math.abs
 
+@OptIn(UnstableApi::class)
 class RoomPlaybackService : MediaSessionService() {
     private lateinit var exoPlayer: ExoPlayer
     private lateinit var mediaSession: MediaSession
@@ -40,7 +42,9 @@ class RoomPlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        exoPlayer = ExoPlayer.Builder(this).build().apply {
+        exoPlayer = ExoPlayer.Builder(this)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .build().apply {
             setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -54,29 +58,33 @@ class RoomPlaybackService : MediaSessionService() {
         sessionPlayer = object : ForwardingPlayer(exoPlayer) {
             override fun getAvailableCommands(): Player.Commands {
                 val commands = super.getAvailableCommands().buildUpon()
-                if (canControlRoom) {
+                if (activeRoomId.isNotBlank() && activeTrackUrl.isNotBlank()) {
                     commands
                         .add(Player.COMMAND_SEEK_TO_NEXT)
                         .add(Player.COMMAND_SEEK_TO_PREVIOUS)
                         .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
                         .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                } else {
-                    commands
-                        .remove(Player.COMMAND_PLAY_PAUSE)
-                        .remove(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
-                        .remove(Player.COMMAND_SEEK_TO_NEXT)
-                        .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
-                        .remove(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                        .remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                 }
                 return commands.build()
             }
 
+            override fun play() {
+                if (canControlRoom) super.play()
+            }
+
+            override fun pause() {
+                if (canControlRoom) super.pause()
+            }
+
+            override fun seekTo(positionMs: Long) {
+                if (canControlRoom) super.seekTo(positionMs)
+            }
+
             override fun hasNextMediaItem(): Boolean =
-                canControlRoom && activeRoomId.isNotBlank() && activeTrackUrl.isNotBlank()
+                activeRoomId.isNotBlank() && activeTrackUrl.isNotBlank()
 
             override fun hasPreviousMediaItem(): Boolean =
-                canControlRoom && activeRoomId.isNotBlank() && activeTrackUrl.isNotBlank()
+                activeRoomId.isNotBlank() && activeTrackUrl.isNotBlank()
 
             override fun seekToNext() {
                 if (canControlRoom) sendPlaybackCommand("next")
