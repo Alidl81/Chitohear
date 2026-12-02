@@ -92,20 +92,57 @@ function uploadWithProgress<T>(
     let lastLoaded = 0;
     let lastAt = performance.now();
     let smoothedSpeed = 0;
+    let lastReportedAt = 0;
+    let pendingProgress: UploadTransferProgress | null = null;
+    let reportTimer: number | null = null;
+
+    const clearProgressTimer = () => {
+      if (reportTimer !== null) window.clearTimeout(reportTimer);
+      reportTimer = null;
+      pendingProgress = null;
+    };
+
+    // Upload progress events can arrive many times per frame on a fast link.
+    // Updating the whole React page for each event creates backpressure in the
+    // WebView and can throttle the actual request. Keep the network path free and
+    // paint progress at most five times per second.
+    const reportProgress = (progress: UploadTransferProgress, force = false) => {
+      pendingProgress = progress;
+      const now = performance.now();
+      const elapsedMs = now - lastReportedAt;
+      if (force || elapsedMs >= 200 || progress.phase === 'processing' || progress.percent >= 100) {
+        if (reportTimer !== null) window.clearTimeout(reportTimer);
+        reportTimer = null;
+        pendingProgress = null;
+        lastReportedAt = now;
+        onProgress(progress);
+        return;
+      }
+      if (reportTimer === null) {
+        reportTimer = window.setTimeout(() => {
+          reportTimer = null;
+          if (!pendingProgress) return;
+          const nextProgress = pendingProgress;
+          pendingProgress = null;
+          lastReportedAt = performance.now();
+          onProgress(nextProgress);
+        }, Math.max(0, 200 - elapsedMs));
+      }
+    };
 
     xhr.upload.onprogress = (event) => {
       if (!event.lengthComputable) return;
       const now = performance.now();
       const elapsedMs = now - lastAt;
-      if (elapsedMs >= 60 && event.loaded >= lastLoaded) {
+      if (elapsedMs >= 100 && event.loaded >= lastLoaded) {
         const instantSpeed = (event.loaded - lastLoaded) / (elapsedMs / 1000);
         smoothedSpeed = smoothedSpeed > 0
-          ? smoothedSpeed * 0.55 + instantSpeed * 0.45
+          ? smoothedSpeed * 0.7 + instantSpeed * 0.3
           : instantSpeed;
         lastLoaded = event.loaded;
         lastAt = now;
       }
-      onProgress({
+      reportProgress({
         phase: 'uploading',
         percent: Math.min(100, Math.round((event.loaded / event.total) * 100)),
         bytesPerSecond: smoothedSpeed
@@ -113,10 +150,11 @@ function uploadWithProgress<T>(
     };
 
     xhr.upload.onload = () => {
-      onProgress({ phase: 'processing', percent: 100, bytesPerSecond: smoothedSpeed });
+      reportProgress({ phase: 'processing', percent: 100, bytesPerSecond: smoothedSpeed }, true);
     };
 
     xhr.onload = () => {
+      clearProgressTimer();
       const raw = xhr.responseText || '';
       let data: { error?: string } | null = null;
       try {
@@ -132,12 +170,25 @@ function uploadWithProgress<T>(
         return reject(new Error(`سرور با کد HTTP ${xhr.status} پاسخ داد.`));
       }
       if (!data) return reject(new Error('پاسخ سرور قابل خواندن نبود. لطفاً دوباره تلاش کنید.'));
+      const serverReceiveRate = xhr.getResponseHeader('X-Upload-Receive-KiBps');
+      if (serverReceiveRate) {
+        console.info('[upload] server_receive_kib_per_sec=' + serverReceiveRate);
+      }
       resolve(data as T);
     };
 
-    xhr.onerror = () => reject(new Error('ارتباط هنگام آپلود قطع شد. اتصال اینترنت را بررسی کنید.'));
-    xhr.ontimeout = () => reject(new Error('آپلود بیش از حد طول کشید و متوقف شد. لطفاً دوباره تلاش کنید.'));
-    xhr.onabort = () => reject(new Error('آپلود لغو شد.'));
+    xhr.onerror = () => {
+      clearProgressTimer();
+      reject(new Error('ارتباط هنگام آپلود قطع شد. اتصال اینترنت را بررسی کنید.'));
+    };
+    xhr.ontimeout = () => {
+      clearProgressTimer();
+      reject(new Error('آپلود بیش از حد طول کشید و متوقف شد. لطفاً دوباره تلاش کنید.'));
+    };
+    xhr.onabort = () => {
+      clearProgressTimer();
+      reject(new Error('آپلود لغو شد.'));
+    };
     xhr.send(body);
   });
 }

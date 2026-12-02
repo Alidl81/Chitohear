@@ -3,8 +3,9 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { createWriteStream, mkdirSync } from 'node:fs';
 import { unlink, writeFile } from 'node:fs/promises';
+import { pipeline } from 'node:stream';
 import cors from 'cors';
 import helmet from 'helmet';
 import bcrypt from 'bcryptjs';
@@ -18,6 +19,11 @@ import { z } from 'zod';
 const prisma = new PrismaClient();
 const app = express();
 const server = createServer(app);
+// Audio uploads can be large and mobile uplinks can pause briefly while the
+// connection changes networks. Keep the API's request lifetime aligned with
+// the WebView uploader instead of Node's five-minute default.
+server.requestTimeout = 30 * 60 * 1000;
+server.headersTimeout = 65 * 1000;
 const origins = (process.env.CORS_ORIGIN || 'http://localhost:3000').split(',').map((x) => x.trim());
 const io = new Server(server, {
   cors: { origin: origins, credentials: true },
@@ -41,7 +47,11 @@ mkdirSync(uploadDir, { recursive: true });
 
 app.disable('x-powered-by');
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-app.use(cors({ origin: origins, credentials: true }));
+app.use(cors({
+  origin: origins,
+  credentials: true,
+  exposedHeaders: ['Server-Timing', 'X-Upload-Receive-KiBps']
+}));
 app.use(express.json({ limit: '1mb' }));
 // Let non-GET requests continue to the POST /api/uploads handler below.
 app.use('/api/uploads', express.static(uploadDir, { fallthrough: true, maxAge: '7d' }));
@@ -57,21 +67,54 @@ const audioMimeTypes = new Set([
   'audio/wav', 'audio/x-wav', 'audio/flac', 'audio/x-flac',
   'audio/webm', 'audio/opus', 'audio/3gpp'
 ]);
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, uploadDir),
-  filename: (_req, file, cb) => {
-    const originalExtension = path.extname(file.originalname).toLowerCase();
-    const extension = audioExtensions[originalExtension] || ({
-      'audio/mpeg': '.mp3', 'audio/mp4': '.m4a', 'audio/m4a': '.m4a',
-      'audio/x-m4a': '.m4a', 'audio/aac': '.aac', 'audio/x-aac': '.aac',
-      'audio/ogg': '.ogg', 'application/ogg': '.ogg',
-      'audio/wav': '.wav', 'audio/x-wav': '.wav',
-      'audio/flac': '.flac', 'audio/x-flac': '.flac',
-      'audio/webm': '.webm', 'audio/opus': '.opus', 'audio/3gpp': '.3gp'
-    } as Record<string, string>)[file.mimetype] || '.audio';
-    cb(null, Date.now() + '-' + randomBytes(8).toString('hex') + extension);
+function uploadExtension(file: Express.Multer.File | { originalname: string; mimetype: string }) {
+  const originalExtension = path.extname(file.originalname).toLowerCase();
+  return audioExtensions[originalExtension] || ({
+    'audio/mpeg': '.mp3', 'audio/mp4': '.m4a', 'audio/m4a': '.m4a',
+    'audio/x-m4a': '.m4a', 'audio/aac': '.aac', 'audio/x-aac': '.aac',
+    'audio/ogg': '.ogg', 'application/ogg': '.ogg',
+    'audio/wav': '.wav', 'audio/x-wav': '.wav',
+    'audio/flac': '.flac', 'audio/x-flac': '.flac',
+    'audio/webm': '.webm', 'audio/opus': '.opus', 'audio/3gpp': '.3gp'
+  } as Record<string, string>)[file.mimetype] || '.audio';
+}
+
+// Multer's default disk engine uses a 16 KiB write buffer. A larger stream
+// buffer reduces syscall and backpressure overhead for large mobile uploads
+// while still keeping memory bounded per in-flight file.
+const storage: multer.StorageEngine = {
+  _handleFile: (_req, file, cb) => {
+    const filename = Date.now() + '-' + randomBytes(8).toString('hex') + uploadExtension(file);
+    const filePath = path.join(uploadDir, filename);
+    const output = createWriteStream(filePath, {
+      flags: 'wx',
+      mode: 0o644,
+      highWaterMark: 256 * 1024
+    });
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      void unlink(filePath).catch(() => undefined).finally(() => cb(error));
+    };
+    pipeline(file.stream, output, (error) => {
+      if (error) return fail(error);
+      if (settled) return;
+      settled = true;
+      cb(null, {
+        destination: uploadDir,
+        filename,
+        path: filePath,
+        size: output.bytesWritten
+      });
+    });
+  },
+  _removeFile: (_req, file, cb) => {
+    void unlink(file.path)
+      .then(() => cb(null))
+      .catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? cb(null) : cb(error));
   }
-});
+};
 const upload = multer({
   storage,
   limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024, files: 20 },
@@ -352,7 +395,11 @@ app.post('/api/uploads', auth, (req, _res, next) => {
       try {
           const metadata = await parseFile(file.path, {
             duration: true,
-            skipCovers: Boolean(overrideCover)
+            // Embedded artwork is useful for a single upload, but decoding
+            // every cover in a batch adds avoidable CPU and disk work after the
+            // bytes have already arrived. Multi-file uploads use filename and
+            // duration metadata so the queue can advance immediately.
+            skipCovers: !singleFile || Boolean(overrideCover)
           });
           if (!useOverrides || !overrideTitle) title = metadata.common.title?.trim() || title;
           if (!useOverrides || !overrideArtist) artist = metadata.common.artist?.trim() || '';
@@ -401,12 +448,15 @@ app.post('/api/uploads', auth, (req, _res, next) => {
     const databaseMs = Math.max(0, Date.now() - databaseStartedAt);
     const totalMs = Math.max(0, Date.now() - uploadStartedAt);
     const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+    const receiveKiBps = receiveMs > 0 ? Math.round((totalBytes / 1024) / (receiveMs / 1000)) : 0;
 
     res.setHeader(
       'Server-Timing',
       `receive;dur=${receiveMs}, metadata;dur=${metadataMs}, database;dur=${databaseMs}, total;dur=${totalMs}`
     );
-    const receiveKiBps = receiveMs > 0 ? Math.round((totalBytes / 1024) / (receiveMs / 1000)) : 0;
+    // Expose the server-side receive rate so the client can distinguish a slow
+    // mobile uplink from time spent parsing metadata or writing the database.
+    res.setHeader('X-Upload-Receive-KiBps', String(receiveKiBps));
     console.info(`[upload] files=${files.length} bytes=${totalBytes} receive_kib_per_sec=${receiveKiBps} receive_ms=${receiveMs} metadata_ms=${metadataMs} database_ms=${databaseMs} total_ms=${totalMs}`);
     publishPlaylistChange(req.userId!, playlist.id, playlist.isPrivate);
 
