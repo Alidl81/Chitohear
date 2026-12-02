@@ -122,7 +122,8 @@ function playbackSnapshot(room: any) {
       title: room.currentTrackTitle || 'بدون عنوان',
       artist: room.currentTrackArtist || '',
       url: room.currentTrackUrl,
-      cover: room.currentTrackCover || ''
+      cover: room.currentTrackCover || '',
+      durationSeconds: room.currentTrackDurationSeconds || undefined
     } : null,
     updatedAt: room.playbackUpdatedAt
   };
@@ -344,18 +345,23 @@ app.post('/api/uploads', auth, (req, _res, next) => {
       let title = path.parse(file.originalname).name || ('آهنگ ' + (index + 1));
       let artist = '';
       let cover = '';
+      let durationSeconds: number | null = null;
       const useOverrides = singleFile;
 
       if (useOverrides) cover = overrideCover;
       if (!useOverrides || !overrideTitle || !overrideArtist || !overrideCover) {
         try {
           const metadata = await parseFile(file.path, {
-            duration: false,
+            duration: true,
             skipCovers: Boolean(overrideCover)
           });
           if (!useOverrides || !overrideTitle) title = metadata.common.title?.trim() || title;
           if (!useOverrides || !overrideArtist) artist = metadata.common.artist?.trim() || '';
           const picture = metadata.common.picture?.[0];
+          const duration = metadata.format.duration;
+          var durationSeconds = typeof duration === 'number' && Number.isFinite(duration) && duration > 0
+            ? duration
+            : null;
           const coverExtensions: Record<string, string> = {
             'image/jpeg': '.jpg',
             'image/png': '.png',
@@ -383,7 +389,8 @@ app.post('/api/uploads', auth, (req, _res, next) => {
         title: title.slice(0, 120),
         artist: artist.slice(0, 120) || null,
         url: '/api/uploads/' + file.filename,
-        cover: cover || null
+        cover: cover || null,
+        durationSeconds
       };
     }));
     const metadataMs = Math.max(0, Date.now() - metadataStartedAt);
@@ -601,6 +608,30 @@ io.on('connection', async (socket) => {
     }
   });
 
+  socket.on('playback:duration', async (payload: any) => {
+    try {
+      const roomId = String(payload?.roomId || '');
+      const member = await roomMember(roomId, userId);
+      if (!roomId || !member?.canControl || !socket.rooms.has('room:' + roomId)) return;
+
+      const durationSeconds = Number(payload.durationSeconds);
+      if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 24 * 60 * 60) return;
+      const trackId = typeof payload.trackId === 'string' ? payload.trackId : null;
+      const trackUrl = String(payload.trackUrl || '');
+      if (!trackUrl) return;
+
+      const saved = await prisma.room.updateMany({
+        where: { id: roomId, currentTrackId: trackId, currentTrackUrl: trackUrl },
+        data: { currentTrackDurationSeconds: durationSeconds }
+      });
+      if (!saved.count) return;
+      const updated = await prisma.room.findUnique({ where: { id: roomId } });
+      if (updated) io.to('room:' + roomId).emit('playback:update', playbackSnapshot(updated));
+    } catch (error) {
+      console.error('[socket] playback:duration failed:', error);
+    }
+  });
+
   socket.on('playback:command', async (payload: any) => {
     if (!payload?.roomId) return;
     const roomId = String(payload.roomId);
@@ -633,7 +664,8 @@ io.on('connection', async (socket) => {
         title: String(track.title || 'بدون عنوان').slice(0, 120),
         artist: String(track.artist || '').slice(0, 120),
         url: String(track.url || ''),
-        cover: String(track.cover || '').slice(0, 2000)
+        cover: String(track.cover || '').slice(0, 2000),
+        durationSeconds: null as number | null
       };
 
       if (trackId || playlistId) {
@@ -651,7 +683,8 @@ io.on('connection', async (socket) => {
           title: savedTrack.title,
           artist: savedTrack.artist || '',
           url: savedTrack.url,
-          cover: savedTrack.cover || ''
+          cover: savedTrack.cover || '',
+          durationSeconds: savedTrack.durationSeconds
         };
       }
 
@@ -663,6 +696,7 @@ io.on('connection', async (socket) => {
         currentTrackArtist: selectedTrack.artist,
         currentTrackUrl: selectedTrack.url,
         currentTrackCover: selectedTrack.cover,
+        currentTrackDurationSeconds: selectedTrack.durationSeconds,
         isPlaying: true,
         positionSeconds: 0,
         playbackUpdatedAt: now
@@ -750,6 +784,7 @@ io.on('connection', async (socket) => {
           currentTrackArtist: nextTrack.artist || '',
           currentTrackUrl: nextTrack.url,
           currentTrackCover: nextTrack.cover || '',
+          currentTrackDurationSeconds: nextTrack.durationSeconds,
           isPlaying: true,
           positionSeconds: 0,
           playbackUpdatedAt: now
@@ -792,5 +827,83 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   console.error(err);
   return res.status(500).json({ error: 'خطای داخلی سرور رخ داد.' });
 });
+
+let playbackSchedulerRunning = false;
+
+async function advanceExpiredPlaybackRooms() {
+  if (playbackSchedulerRunning) return;
+  playbackSchedulerRunning = true;
+  try {
+    const activeRooms = await prisma.room.findMany({
+      where: {
+        isPlaying: true,
+        currentTrackUrl: { not: null },
+        currentTrackDurationSeconds: { not: null }
+      }
+    });
+
+    for (const room of activeRooms) {
+      const durationSeconds = Number(room.currentTrackDurationSeconds);
+      if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) continue;
+      if (getPlaybackPosition(room) + 0.15 < durationSeconds) continue;
+
+      let nextTrack: any = null;
+      if (room.currentPlaylistId && room.currentTrackId) {
+        const playlist = await prisma.playlist.findUnique({
+          where: { id: room.currentPlaylistId },
+          include: { tracks: { orderBy: [{ position: 'asc' }, { createdAt: 'asc' }] } }
+        });
+        const currentIndex = playlist?.tracks.findIndex((track) => track.id === room.currentTrackId) ?? -1;
+        if (playlist && currentIndex >= 0) nextTrack = playlist.tracks[currentIndex + 1] || null;
+      }
+
+      const now = new Date();
+      const data = nextTrack ? {
+        currentTrackId: nextTrack.id,
+        currentPlaylistId: room.currentPlaylistId,
+        currentTrackTitle: nextTrack.title,
+        currentTrackArtist: nextTrack.artist || '',
+        currentTrackUrl: nextTrack.url,
+        currentTrackCover: nextTrack.cover || '',
+        currentTrackDurationSeconds: nextTrack.durationSeconds,
+        isPlaying: true,
+        positionSeconds: 0,
+        playbackUpdatedAt: now
+      } : {
+        isPlaying: false,
+        positionSeconds: durationSeconds,
+        playbackUpdatedAt: now
+      };
+
+      // Compare-and-swap prevents duplicate advancement and ignores a pause,
+      // seek, or manual track change that happened after this scan began.
+      const advanced = await prisma.room.updateMany({
+        where: {
+          id: room.id,
+          isPlaying: true,
+          currentTrackId: room.currentTrackId,
+          currentPlaylistId: room.currentPlaylistId,
+          currentTrackUrl: room.currentTrackUrl,
+          currentTrackDurationSeconds: room.currentTrackDurationSeconds,
+          playbackUpdatedAt: room.playbackUpdatedAt
+        },
+        data
+      });
+      if (!advanced.count) continue;
+
+      const updated = await prisma.room.findUnique({ where: { id: room.id } });
+      if (updated) io.to('room:' + room.id).emit('playback:update', playbackSnapshot(updated));
+    }
+  } catch (error) {
+    console.error('[playback] background queue scheduler failed:', error);
+  } finally {
+    playbackSchedulerRunning = false;
+  }
+}
+
+const playbackScheduler = setInterval(() => {
+  void advanceExpiredPlaybackRooms();
+}, 1000);
+playbackScheduler.unref();
 
 server.listen(PORT, () => console.log('Chitohear API listening on ' + PORT));
