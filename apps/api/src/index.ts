@@ -700,7 +700,22 @@ io.on('connection', async (socket) => {
         include: { tracks: { orderBy: [{ position: 'asc' }, { createdAt: 'asc' }] } }
       });
       const currentIndex = playlist?.tracks.findIndex((track) => track.id === expectedTrackId) ?? -1;
-      if (!playlist || currentIndex < 0) return;
+      if (!playlist || currentIndex < 0) {
+        if (action !== 'ended') return;
+        const stopped = await prisma.room.updateMany({
+          where: {
+            id: room.id,
+            currentTrackId: expectedTrackId,
+            currentPlaylistId: room.currentPlaylistId,
+            isPlaying: true
+          },
+          data: { isPlaying: false, positionSeconds: 0, playbackUpdatedAt: now }
+        });
+        if (!stopped.count) return;
+        const updated = await prisma.room.findUnique({ where: { id: room.id } });
+        if (updated) io.to('room:' + room.id).emit('playback:update', playbackSnapshot(updated));
+        return;
+      }
 
       const nextIndex = action === 'previous' ? Math.max(0, currentIndex - 1) : currentIndex + 1;
       const nextTrack = playlist.tracks[nextIndex];
