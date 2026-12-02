@@ -14,12 +14,12 @@ import {
 
 type User = { id: string; name: string; email: string };
 type Member = { id: string; name: string; role: string; canControl: boolean };
-type Track = { title: string; artist?: string; url: string; cover?: string };
+type Track = { id?: string; playlistId?: string; title: string; artist?: string; url: string; cover?: string };
 type Message = { id: string; text: string; createdAt: string; user: { id: string; name: string } };
 type Playback = { roomId: string; isPlaying: boolean; positionSeconds: number; currentTrack: Track | null; updatedAt: string };
 type Room = { id: string; name: string; code: string; ownerId: string; members: Member[]; messages: Message[]; playback: Playback };
 type RoomSummary = { id: string; name: string; code: string; ownerId: string; members: Member[] };
-type PlaylistTrack = { id: string; title: string; artist: string | null; url: string; cover: string | null };
+type PlaylistTrack = { id: string; playlistId: string; title: string; artist: string | null; url: string; cover: string | null };
 type Playlist = { id: string; name: string; isPrivate: boolean; tracks: PlaylistTrack[] };
 type PublicPlaylist = Playlist & { user: { id: string; name: string } };
 type OnlineUser = { id: string; name: string };
@@ -165,15 +165,18 @@ export default function Home() {
   const [themeAnimating, setThemeAnimating] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [showTrackForm, setShowTrackForm] = useState(false);
+  const [chatExpanded, setChatExpanded] = useState(false);
+  const [membersExpanded, setMembersExpanded] = useState(false);
+  const [collectionExpanded, setCollectionExpanded] = useState(false);
   const [trackTitle, setTrackTitle] = useState('');
   const [trackArtist, setTrackArtist] = useState('');
   const [trackCover, setTrackCover] = useState('');
-  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [audioFiles, setAudioFiles] = useState<File[]>([]);
   const [newRoomName, setNewRoomName] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [chatText, setChatText] = useState('');
-  const [seekPreview, setSeekPreview] = useState(0);
+  const [seekPreview, setSeekPreview] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
@@ -185,6 +188,7 @@ export default function Home() {
   const roomRef = useRef<Room | null>(null);
   const bootStartedRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const isOwner = !!room && room.ownerId === user?.id;
@@ -455,16 +459,45 @@ export default function Home() {
 
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !currentTrack?.url) return;
+    if (!audio) return;
+    audio.muted = muted;
+    if (!currentTrack?.url) {
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      setAudioBlocked(false);
+      return;
+    }
+
     const apiBase = process.env.NEXT_PUBLIC_API_BASE || window.location.origin;
     const nextSrc = currentTrack.url.startsWith('http') ? currentTrack.url : apiBase + currentTrack.url;
-    if (audio.src !== nextSrc) audio.src = nextSrc;
-    const drift = Math.abs(audio.currentTime - currentPosition);
-    if (drift > 2.2) audio.currentTime = currentPosition;
-    audio.muted = muted;
-    if (room?.playback.isPlaying) audio.play().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true));
-    else { audio.pause(); setAudioBlocked(false); }
-  }, [currentTrack?.url, room?.playback.isPlaying, room?.playback.updatedAt, currentPosition, muted, showNotice]);
+    const sourceChanged = audio.src !== nextSrc;
+    if (sourceChanged) {
+      audio.src = nextSrc;
+      audio.load();
+    }
+
+    const syncPlayback = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        const target = Math.min(Math.max(0, currentPosition), Math.max(0, audio.duration - 0.15));
+        if (sourceChanged || Math.abs(audio.currentTime - target) > 2.2) {
+          try { audio.currentTime = target; } catch { /* Wait for the next metadata event. */ }
+        }
+      }
+      if (room?.playback.isPlaying) {
+        audio.play().then(() => setAudioBlocked(false)).catch(() => setAudioBlocked(true));
+      } else {
+        audio.pause();
+        setAudioBlocked(false);
+      }
+    };
+
+    if (audio.readyState >= HTMLMediaElement.HAVE_METADATA) syncPlayback();
+    else {
+      audio.addEventListener('loadedmetadata', syncPlayback, { once: true });
+      return () => audio.removeEventListener('loadedmetadata', syncPlayback);
+    }
+  }, [currentTrack?.url, room?.playback.isPlaying, room?.playback.updatedAt, currentPosition, muted]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
