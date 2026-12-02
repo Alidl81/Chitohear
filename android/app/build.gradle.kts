@@ -9,8 +9,8 @@ android {
         applicationId = "ir.chitoproject.chitohear"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         buildConfigField("String", "CHITOHEAR_BASE_URL", "\"https://music.chitoproject.ir:9443\"")
     }
     buildFeatures { buildConfig = true }
