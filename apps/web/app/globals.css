@@ -715,3 +715,142 @@ input { color: var(--text); }
     margin-inline-start: auto;
   }
 }
+
+
+/* Player controls stay in conventional left-to-right transport order in RTL layouts. */
+.player-progress {
+  direction: ltr;
+  flex-direction: row;
+}
+.player-progress input {
+  direction: ltr;
+  writing-mode: horizontal-tb;
+}
+.player-controls {
+  direction: ltr;
+  flex-direction: row;
+}
+
+/* Compact animated disclosure panels for the room and music library. */
+.collapsible-trigger {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: right;
+  cursor: pointer;
+}
+.collapsible-trigger > span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.collapsible-trigger > span:first-child svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.collapsible-trigger > svg,
+.collection-head-actions > svg {
+  flex-shrink: 0;
+  color: var(--muted-2);
+  transition: transform .28s cubic-bezier(.2,.7,.2,1), color .2s ease;
+}
+.collapsible-trigger > svg.chevron-open,
+.collection-head-actions > svg.chevron-open {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+.collapsible-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows .34s cubic-bezier(.2,.7,.2,1), opacity .24s ease;
+}
+.collapsible-body.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.collapsible-body-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+.card-heading .collapsible-trigger {
+  flex: 1;
+  justify-content: space-between;
+  margin-inline-end: 10px;
+}
+.right-panel:not(.expanded) {
+  align-self: start;
+  min-height: 0;
+}
+.right-panel.expanded {
+  min-height: calc(100vh - 116px);
+}
+.right-panel-head {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: right;
+  cursor: pointer;
+}
+.collection-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.right-panel-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.right-panel-collapse.open {
+  padding-top: 2px;
+}
+
+/* Keep the room's playlist picker mounted so closing it animates as smoothly as opening it. */
+.track-add-panel {
+  max-height: 0;
+  margin: 0 auto;
+  padding: 0 13px;
+  border-color: transparent;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  visibility: hidden;
+  animation: none;
+  transition:
+    max-height .38s cubic-bezier(.2,.7,.2,1),
+    margin .32s ease,
+    padding .32s ease,
+    opacity .22s ease,
+    border-color .22s ease,
+    visibility 0s linear .38s;
+}
+.track-add-panel.is-open {
+  max-height: 560px;
+  margin: 17px auto 0;
+  padding: 13px;
+  border-color: var(--line);
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collapsible-body,
+  .collapsible-trigger > svg,
+  .collection-head-actions > svg,
+  .track-add-panel {
+    transition-duration: .01ms !important;
+  }
+}
