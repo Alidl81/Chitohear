@@ -72,7 +72,7 @@ function uploadWithProgress<T>(
     const xhr = new XMLHttpRequest();
     xhr.open('POST', (process.env.NEXT_PUBLIC_API_BASE || '') + '/api' + path);
     xhr.setRequestHeader('Authorization', 'Bearer ' + token);
-    xhr.timeout = 5 * 60 * 1000;
+    xhr.timeout = 30 * 60 * 1000;
 
     let lastLoaded = 0;
     let lastAt = performance.now();
