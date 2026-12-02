@@ -7,7 +7,7 @@ const timeoutMs = 8000;
 async function api(path, token, init = {}) {
   const headers = new Headers(init.headers || {});
   if (token) headers.set('Authorization', 'Bearer ' + token);
-  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   const response = await fetch(origin + path, { ...init, headers });
   const raw = await response.text();
   let data;
@@ -124,6 +124,56 @@ async function main() {
     const visiblePlaylist = publicData.playlists.find((item) => item.id === createdPlaylist.playlist.id);
     assert.ok(visiblePlaylist?.tracks.some((track) => track.title === 'Realtime Track'));
 
+    const wav = Buffer.alloc(44);
+    wav.write('RIFF', 0); wav.writeUInt32LE(36, 4); wav.write('WAVE', 8);
+    wav.write('fmt ', 12); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22); wav.writeUInt32LE(44100, 24); wav.writeUInt32LE(88200, 28);
+    wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(0, 40);
+    const batchForm = new FormData();
+    batchForm.append('playlistId', createdPlaylist.playlist.id);
+    batchForm.append('audio', new Blob([wav], { type: 'audio/wav' }), 'queue-one.wav');
+    batchForm.append('audio', new Blob([wav], { type: 'audio/wav' }), 'queue-two.wav');
+
+    const batchOwnerEvent = waitFor(ownerSocket, 'playlist:changed');
+    const batchPublicEvent = waitFor(guestSocket, 'public-playlists:changed');
+    const batchUpload = await api('/api/uploads', owner.token, { method: 'POST', body: batchForm });
+    await Promise.all([batchOwnerEvent, batchPublicEvent]);
+    assert.equal(batchUpload.tracks.length, 2);
+    assert.equal(batchUpload.tracks[0].position + 1, batchUpload.tracks[1].position);
+
+    const startedPlayback = waitFor(guestSocket, 'playback:update');
+    ownerSocket.emit('playback:command', {
+      roomId, action: 'track',
+      track: {
+        id: batchUpload.tracks[0].id,
+        playlistId: createdPlaylist.playlist.id,
+        title: batchUpload.tracks[0].title,
+        artist: batchUpload.tracks[0].artist || '',
+        url: batchUpload.tracks[0].url,
+        cover: batchUpload.tracks[0].cover || ''
+      }
+    });
+    const firstPlayback = await startedPlayback;
+    assert.equal(firstPlayback.currentTrack.id, batchUpload.tracks[0].id);
+    assert.equal(firstPlayback.isPlaying, true);
+
+    // Every client can report the natural end; the database compare-and-swap
+    // must advance the shared queue only once.
+    const autoAdvanced = waitFor(guestSocket, 'playback:update');
+    ownerSocket.emit('playback:command', { roomId, action: 'ended', expectedTrackId: batchUpload.tracks[0].id });
+    guestSocket.emit('playback:command', { roomId, action: 'ended', expectedTrackId: batchUpload.tracks[0].id });
+    const secondPlayback = await autoAdvanced;
+    assert.equal(secondPlayback.currentTrack.id, batchUpload.tracks[1].id);
+    assert.equal(secondPlayback.isPlaying, true);
+
+    const movedPrevious = waitFor(guestSocket, 'playback:update');
+    ownerSocket.emit('playback:command', { roomId, action: 'previous', expectedTrackId: batchUpload.tracks[1].id });
+    assert.equal((await movedPrevious).currentTrack.id, batchUpload.tracks[0].id);
+
+    const movedNext = waitFor(guestSocket, 'playback:update');
+    ownerSocket.emit('playback:command', { roomId, action: 'next', expectedTrackId: batchUpload.tracks[0].id });
+    assert.equal((await movedNext).currentTrack.id, batchUpload.tracks[1].id);
+
     // Force an unexpected transport loss and verify Socket.IO recovers the room
     // and delivers a message sent while the guest was disconnected.
     const disconnected = waitFor(guestSocket, 'disconnect', 5000);
@@ -137,7 +187,7 @@ async function main() {
     assert.equal(recovered.text, 'message during reconnect');
     await emitAck(guestSocket, 'room:join', { roomId });
 
-    console.log('Realtime smoke test passed: room join, chat acknowledgement, public playlist updates, and reconnect recovery.');
+    console.log('Realtime smoke test passed: room join, chat, public playlist events, batch uploads, queue auto-advance, previous/next controls, and reconnect recovery.');
   } finally {
     ownerSocket.disconnect();
     guestSocket.disconnect();
