@@ -349,8 +349,7 @@ app.post('/api/uploads', auth, (req, _res, next) => {
       const useOverrides = singleFile;
 
       if (useOverrides) cover = overrideCover;
-      if (!useOverrides || !overrideTitle || !overrideArtist || !overrideCover) {
-        try {
+      try {
           const metadata = await parseFile(file.path, {
             duration: true,
             skipCovers: Boolean(overrideCover)
@@ -376,9 +375,8 @@ app.post('/api/uploads', auth, (req, _res, next) => {
             coverPaths.push(coverPath);
             cover = '/api/uploads/' + coverFilename;
           }
-        } catch {
-          // Embedded tags and artwork are optional; keep filename fallbacks.
-        }
+      } catch {
+        // Embedded tags and artwork are optional; keep filename fallbacks.
       }
 
       if (useOverrides) {
