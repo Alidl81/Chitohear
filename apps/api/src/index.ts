@@ -74,7 +74,7 @@ const storage = multer.diskStorage({
 });
 const upload = multer({
   storage,
-  limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024, files: 1 },
+  limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024, files: 20 },
   fileFilter: (_req, file, cb) => {
     const extension = path.extname(file.originalname).toLowerCase();
     const acceptedByExtension = Object.prototype.hasOwnProperty.call(audioExtensions, extension);
@@ -117,6 +117,8 @@ function playbackSnapshot(room: any) {
     isPlaying: room.isPlaying,
     positionSeconds: getPlaybackPosition(room),
     currentTrack: room.currentTrackUrl ? {
+      id: room.currentTrackId || undefined,
+      playlistId: room.currentPlaylistId || undefined,
       title: room.currentTrackTitle || 'بدون عنوان',
       artist: room.currentTrackArtist || '',
       url: room.currentTrackUrl,
@@ -304,105 +306,108 @@ app.post('/api/invites/:id/accept', auth, asyncRoute(async (req, res) => {
 app.post('/api/uploads', auth, (req, _res, next) => {
   (req as AuthedRequest & { uploadStartedAt?: number }).uploadStartedAt = Date.now();
   next();
-}, upload.single('audio'), asyncRoute(async (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'فایل صوتی را انتخاب کنید. فرمت‌های MP3، M4A، AAC، OGG، WAV و FLAC پشتیبانی می‌شوند.' });
+}, upload.array('audio', 20), asyncRoute(async (req, res) => {
+  const files = Array.isArray(req.files) ? req.files as Express.Multer.File[] : [];
+  if (!files.length) return res.status(400).json({ error: 'حداقل یک فایل صوتی انتخاب کنید. حداکثر ۲۰ آهنگ را می‌توانید هم‌زمان آپلود کنید.' });
 
   const routeStartedAt = Date.now();
   const uploadStartedAt = (req as AuthedRequest & { uploadStartedAt?: number }).uploadStartedAt ?? routeStartedAt;
   const receiveMs = Math.max(0, routeStartedAt - uploadStartedAt);
   const playlistId = typeof req.body?.playlistId === 'string' ? req.body.playlistId.trim() : '';
-  const overrideTitle = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : '';
-  const overrideArtist = typeof req.body?.artist === 'string' ? req.body.artist.trim().slice(0, 120) : '';
-  const overrideCover = typeof req.body?.cover === 'string' ? req.body.cover.trim().slice(0, 2000) : '';
+  const singleFile = files.length === 1;
+  const overrideTitle = singleFile && typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : '';
+  const overrideArtist = singleFile && typeof req.body?.artist === 'string' ? req.body.artist.trim().slice(0, 120) : '';
+  const overrideCover = singleFile && typeof req.body?.cover === 'string' ? req.body.cover.trim().slice(0, 2000) : '';
+  const coverPaths: string[] = [];
 
-  // Use embedded tags as fallbacks. Duration scanning is deliberately disabled:
-  // it is not needed for playlist metadata and can require reading the whole file.
-  let title = path.parse(req.file.originalname).name || 'آهنگ بدون عنوان';
-  let artist = '';
-  let cover = overrideCover;
-  let coverPath = '';
-  const metadataStartedAt = Date.now();
-
-  if (!overrideTitle || !overrideArtist || !overrideCover) {
-    try {
-      const metadata = await parseFile(req.file.path, {
-        duration: false,
-        skipCovers: Boolean(overrideCover)
-      });
-      title = metadata.common.title?.trim() || title;
-      artist = metadata.common.artist?.trim() || '';
-
-      const picture = metadata.common.picture?.[0];
-      const coverExtensions: Record<string, string> = {
-        'image/jpeg': '.jpg',
-        'image/png': '.png',
-        'image/webp': '.webp',
-        'image/gif': '.gif'
-      };
-      const extension = picture ? coverExtensions[picture.format.toLowerCase()] : undefined;
-      // Avoid writing unexpectedly large embedded artwork as a second upload.
-      if (picture && extension && picture.data.length <= 2 * 1024 * 1024 && !overrideCover) {
-        const coverFilename = req.file.filename + '.cover' + extension;
-        coverPath = path.join(uploadDir, coverFilename);
-        await writeFile(coverPath, picture.data);
-        cover = '/api/uploads/' + coverFilename;
-      }
-    } catch {
-      // Metadata is optional; the original filename remains the title fallback.
-    }
-  }
-
-  title = overrideTitle || title;
-  artist = overrideArtist || artist;
-  const metadataMs = Math.max(0, Date.now() - metadataStartedAt);
-
-  let playlist: { id: string; name: string; isPrivate: boolean };
-  if (playlistId) {
-    const ownedPlaylist = await prisma.playlist.findFirst({
-      where: { id: playlistId, userId: req.userId! },
-      select: { id: true, name: true, isPrivate: true }
-    });
-    if (!ownedPlaylist) {
-      await unlink(req.file.path).catch(() => undefined);
-      if (coverPath) await unlink(coverPath).catch(() => undefined);
-      return res.status(404).json({ error: 'پلی‌لیست انتخاب‌شده پیدا نشد.' });
-    }
-    playlist = ownedPlaylist;
-  } else {
-    playlist = await prisma.playlist.create({
-      data: { userId: req.userId!, name: 'موسیقی من', isPrivate: true },
-      select: { id: true, name: true, isPrivate: true }
-    });
-  }
-
-  const databaseStartedAt = Date.now();
   try {
-    const position = await prisma.playlistTrack.count({ where: { playlistId: playlist.id } });
-    const track = await prisma.playlistTrack.create({
-      data: {
-        playlistId: playlist.id,
-        title,
-        artist: artist || null,
-        url: '/api/uploads/' + req.file.filename,
-        cover: cover || null,
-        position
-      }
-    });
+    let playlist: { id: string; name: string; isPrivate: boolean };
+    if (playlistId) {
+      const ownedPlaylist = await prisma.playlist.findFirst({
+        where: { id: playlistId, userId: req.userId! },
+        select: { id: true, name: true, isPrivate: true }
+      });
+      if (!ownedPlaylist) return res.status(404).json({ error: 'پلی‌لیست انتخاب‌شده پیدا نشد.' });
+      playlist = ownedPlaylist;
+    } else {
+      playlist = await prisma.playlist.create({
+        data: { userId: req.userId!, name: 'موسیقی من', isPrivate: true },
+        select: { id: true, name: true, isPrivate: true }
+      });
+    }
 
+    const metadataStartedAt = Date.now();
+    const preparedTracks = await Promise.all(files.map(async (file, index) => {
+      let title = path.parse(file.originalname).name || ('آهنگ ' + (index + 1));
+      let artist = '';
+      let cover = '';
+      const useOverrides = singleFile;
+
+      if (useOverrides) cover = overrideCover;
+      if (!useOverrides || !overrideTitle || !overrideArtist || !overrideCover) {
+        try {
+          const metadata = await parseFile(file.path, {
+            duration: false,
+            skipCovers: Boolean(overrideCover)
+          });
+          if (!useOverrides || !overrideTitle) title = metadata.common.title?.trim() || title;
+          if (!useOverrides || !overrideArtist) artist = metadata.common.artist?.trim() || '';
+          const picture = metadata.common.picture?.[0];
+          const coverExtensions: Record<string, string> = {
+            'image/jpeg': '.jpg',
+            'image/png': '.png',
+            'image/webp': '.webp',
+            'image/gif': '.gif'
+          };
+          const extension = picture ? coverExtensions[picture.format.toLowerCase()] : undefined;
+          if (picture && extension && picture.data.length <= 2 * 1024 * 1024 && !overrideCover) {
+            const coverFilename = file.filename + '.cover' + extension;
+            const coverPath = path.join(uploadDir, coverFilename);
+            await writeFile(coverPath, picture.data);
+            coverPaths.push(coverPath);
+            cover = '/api/uploads/' + coverFilename;
+          }
+        } catch {
+          // Embedded tags and artwork are optional; keep filename fallbacks.
+        }
+      }
+
+      if (useOverrides) {
+        title = overrideTitle || title;
+        artist = overrideArtist || artist;
+      }
+      return {
+        title: title.slice(0, 120),
+        artist: artist.slice(0, 120) || null,
+        url: '/api/uploads/' + file.filename,
+        cover: cover || null
+      };
+    }));
+    const metadataMs = Math.max(0, Date.now() - metadataStartedAt);
+
+    const databaseStartedAt = Date.now();
+    const startPosition = await prisma.playlistTrack.count({ where: { playlistId: playlist.id } });
+    const tracks = await prisma.$transaction(preparedTracks.map((track, index) => prisma.playlistTrack.create({
+      data: { ...track, playlistId: playlist.id, position: startPosition + index }
+    })));
     const databaseMs = Math.max(0, Date.now() - databaseStartedAt);
     const totalMs = Math.max(0, Date.now() - uploadStartedAt);
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+
     res.setHeader(
       'Server-Timing',
       `receive;dur=${receiveMs}, metadata;dur=${metadataMs}, database;dur=${databaseMs}, total;dur=${totalMs}`
     );
-    const receiveKiBps = receiveMs > 0 ? Math.round((req.file.size / 1024) / (receiveMs / 1000)) : 0;
-    console.info(`[upload] bytes=${req.file.size} receive_kib_per_sec=${receiveKiBps} receive_ms=${receiveMs} metadata_ms=${metadataMs} database_ms=${databaseMs} total_ms=${totalMs}`);
+    const receiveKiBps = receiveMs > 0 ? Math.round((totalBytes / 1024) / (receiveMs / 1000)) : 0;
+    console.info(`[upload] files=${files.length} bytes=${totalBytes} receive_kib_per_sec=${receiveKiBps} receive_ms=${receiveMs} metadata_ms=${metadataMs} database_ms=${databaseMs} total_ms=${totalMs}`);
     publishPlaylistChange(req.userId!, playlist.id, playlist.isPrivate);
 
-    return res.status(201).json({ track, playlist });
+    return res.status(201).json({ track: tracks[0], tracks, playlist });
   } catch (error) {
-    await unlink(req.file.path).catch(() => undefined);
-    if (coverPath) await unlink(coverPath).catch(() => undefined);
+    await Promise.all([
+      ...files.map((file) => unlink(file.path).catch(() => undefined)),
+      ...coverPaths.map((coverPath) => unlink(coverPath).catch(() => undefined))
+    ]);
     throw error;
   }
 }));
@@ -595,31 +600,140 @@ io.on('connection', async (socket) => {
 
   socket.on('playback:command', async (payload: any) => {
     if (!payload?.roomId) return;
-    const member = await roomMember(String(payload.roomId), userId);
-    if (!member) return;
-    if (!socket.rooms.has('room:' + String(payload.roomId))) {
-      return socket.emit('error:message', { message: 'اتصال شما هنوز به اتاق وصل نشده است؛ دوباره تلاش کنید.' });
-    }
-    if (!member.canControl) return socket.emit('error:message', { message: 'دسترسی کنترل پخش برای شما غیرفعال است.' });
-    const room = await prisma.room.findUnique({ where: { id: String(payload.roomId) } });
-    if (!room) return;
+    const roomId = String(payload.roomId);
+    const member = await roomMember(roomId, userId);
+    if (!member || !socket.rooms.has('room:' + roomId)) return;
     const action = String(payload.action || '');
+    if (action !== 'ended' && !member.canControl) {
+      return socket.emit('error:message', { message: 'دسترسی کنترل پخش برای شما غیرفعال است.' });
+    }
+
+    const room = await prisma.room.findUnique({ where: { id: roomId } });
+    if (!room) return;
     const now = new Date();
     const position = getPlaybackPosition(room);
-    let data: any = { playbackUpdatedAt: now };
-    if (action === 'play') data = { ...data, isPlaying: true, positionSeconds: Math.max(0, Number(payload.positionSeconds ?? position) || 0) };
-    else if (action === 'pause') data = { ...data, isPlaying: false, positionSeconds: Math.max(0, Number(payload.positionSeconds ?? position) || 0) };
-    else if (action === 'seek') data = { ...data, positionSeconds: Math.max(0, Number(payload.positionSeconds) || 0) };
-    else if (action === 'track') {
+    let data: any;
+
+    if (action === 'play') {
+      data = { isPlaying: true, positionSeconds: Math.max(0, Number(payload.positionSeconds ?? position) || 0), playbackUpdatedAt: now };
+    } else if (action === 'pause') {
+      data = { isPlaying: false, positionSeconds: Math.max(0, Number(payload.positionSeconds ?? position) || 0), playbackUpdatedAt: now };
+    } else if (action === 'seek') {
+      data = { positionSeconds: Math.max(0, Number(payload.positionSeconds) || 0), playbackUpdatedAt: now };
+    } else if (action === 'track') {
       const track = payload.track || {};
-      if (!track.url || !safeTrackUrl(String(track.url))) return socket.emit('error:message', { message: 'آدرس فایل صوتی معتبر نیست.' });
-      data = {
-        ...data, currentTrackTitle: String(track.title || 'بدون عنوان').slice(0, 120),
-        currentTrackArtist: String(track.artist || '').slice(0, 120),
-        currentTrackUrl: String(track.url), currentTrackCover: String(track.cover || '').slice(0, 2000),
-        isPlaying: true, positionSeconds: 0
+      const trackId = typeof track.id === 'string' ? track.id : '';
+      const playlistId = typeof track.playlistId === 'string' ? track.playlistId : '';
+      let selectedTrack = {
+        id: null as string | null,
+        playlistId: null as string | null,
+        title: String(track.title || 'بدون عنوان').slice(0, 120),
+        artist: String(track.artist || '').slice(0, 120),
+        url: String(track.url || ''),
+        cover: String(track.cover || '').slice(0, 2000)
       };
-    } else return;
+
+      if (trackId || playlistId) {
+        if (!trackId || !playlistId) return socket.emit('error:message', { message: 'اطلاعات آهنگ برای پخش کامل نیست.' });
+        const savedTrack = await prisma.playlistTrack.findFirst({
+          where: { id: trackId, playlistId },
+          include: { playlist: { select: { userId: true, isPrivate: true } } }
+        });
+        if (!savedTrack || (savedTrack.playlist.isPrivate && savedTrack.playlist.userId !== userId)) {
+          return socket.emit('error:message', { message: 'این آهنگ در پلی‌لیست قابل دسترس شما نیست.' });
+        }
+        selectedTrack = {
+          id: savedTrack.id,
+          playlistId: savedTrack.playlistId,
+          title: savedTrack.title,
+          artist: savedTrack.artist || '',
+          url: savedTrack.url,
+          cover: savedTrack.cover || ''
+        };
+      }
+
+      if (!safeTrackUrl(selectedTrack.url)) return socket.emit('error:message', { message: 'آدرس فایل صوتی معتبر نیست.' });
+      data = {
+        currentTrackId: selectedTrack.id,
+        currentPlaylistId: selectedTrack.playlistId,
+        currentTrackTitle: selectedTrack.title,
+        currentTrackArtist: selectedTrack.artist,
+        currentTrackUrl: selectedTrack.url,
+        currentTrackCover: selectedTrack.cover,
+        isPlaying: true,
+        positionSeconds: 0,
+        playbackUpdatedAt: now
+      };
+    } else if (action === 'next' || action === 'previous' || action === 'ended') {
+      const expectedTrackId = typeof payload.expectedTrackId === 'string' ? payload.expectedTrackId : '';
+      if (!expectedTrackId || expectedTrackId !== room.currentTrackId) return;
+      if (action === 'ended' && !room.isPlaying) return;
+
+      if (!room.currentPlaylistId) {
+        if (action !== 'ended') return;
+        const stopped = await prisma.room.updateMany({
+          where: { id: room.id, currentTrackId: expectedTrackId, isPlaying: true },
+          data: { isPlaying: false, positionSeconds: 0, playbackUpdatedAt: now }
+        });
+        if (!stopped.count) return;
+        const updated = await prisma.room.findUnique({ where: { id: room.id } });
+        if (updated) io.to('room:' + room.id).emit('playback:update', playbackSnapshot(updated));
+        return;
+      }
+
+      const playlist = await prisma.playlist.findUnique({
+        where: { id: room.currentPlaylistId },
+        include: { tracks: { orderBy: [{ position: 'asc' }, { createdAt: 'asc' }] } }
+      });
+      const currentIndex = playlist?.tracks.findIndex((track) => track.id === expectedTrackId) ?? -1;
+      if (!playlist || currentIndex < 0) return;
+
+      const nextIndex = action === 'previous' ? Math.max(0, currentIndex - 1) : currentIndex + 1;
+      const nextTrack = playlist.tracks[nextIndex];
+      if (!nextTrack) {
+        if (action === 'previous') return;
+        const stopped = await prisma.room.updateMany({
+          where: {
+            id: room.id,
+            currentTrackId: expectedTrackId,
+            currentPlaylistId: playlist.id,
+            ...(action === 'ended' ? { isPlaying: true } : {})
+          },
+          data: { isPlaying: false, positionSeconds: 0, playbackUpdatedAt: now }
+        });
+        if (!stopped.count) return;
+        const updated = await prisma.room.findUnique({ where: { id: room.id } });
+        if (updated) io.to('room:' + room.id).emit('playback:update', playbackSnapshot(updated));
+        return;
+      }
+
+      const advanced = await prisma.room.updateMany({
+        where: {
+          id: room.id,
+          currentTrackId: expectedTrackId,
+          currentPlaylistId: playlist.id,
+          ...(action === 'ended' ? { isPlaying: true } : {})
+        },
+        data: {
+          currentTrackId: nextTrack.id,
+          currentPlaylistId: playlist.id,
+          currentTrackTitle: nextTrack.title,
+          currentTrackArtist: nextTrack.artist || '',
+          currentTrackUrl: nextTrack.url,
+          currentTrackCover: nextTrack.cover || '',
+          isPlaying: true,
+          positionSeconds: 0,
+          playbackUpdatedAt: now
+        }
+      });
+      if (!advanced.count) return;
+      const updated = await prisma.room.findUnique({ where: { id: room.id } });
+      if (updated) io.to('room:' + room.id).emit('playback:update', playbackSnapshot(updated));
+      return;
+    } else {
+      return;
+    }
+
     const updated = await prisma.room.update({ where: { id: room.id }, data });
     io.to('room:' + room.id).emit('playback:update', playbackSnapshot(updated));
   });
