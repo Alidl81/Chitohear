@@ -44,6 +44,7 @@ model Room {
   currentTrackCover    String?
   currentTrackId       String?
   currentPlaylistId    String?
+  currentTrackDurationSeconds Float?
   members              RoomMember[]
   messages             Message[]
   invites              RoomInvite[]
@@ -92,6 +93,7 @@ model PlaylistTrack {
   artist     String?
   url        String
   cover      String?
+  durationSeconds Float?
   position   Int      @default(0)
   createdAt  DateTime @default(now())
   playlist   Playlist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
