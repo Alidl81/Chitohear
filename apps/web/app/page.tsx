@@ -1005,71 +1005,78 @@ export default function Home() {
           )}
         </section>
 
-        <aside className="right-panel">
-          <div className="right-panel-head"><div><span className="eyebrow">YOUR COLLECTION</span><h3>موسیقی من</h3></div><div className="collection-icon"><Album size={19} /></div></div>
-          {activePlaylistData ? <div className="active-playlist">
-            <div className="playlist-title-row">
-              <div><b>{activePlaylistData.name}</b><small>{activePlaylistData.tracks.length} آهنگ</small></div>
-              <div className="playlist-title-actions">
-                <button className="privacy-chip" onClick={() => togglePlaylistPrivacy(activePlaylistData)}>{activePlaylistData.isPrivate ? <><Lock size={12} /> خصوصی</> : <><Users size={12} /> عمومی</>}</button>
-                <button className="manage-icon" aria-label="ویرایش نام پلی‌لیست" title="ویرایش نام" onClick={() => renamePlaylist(activePlaylistData)}><Pencil size={12} /></button>
-                <button className="manage-icon danger" aria-label="حذف پلی‌لیست" title="حذف پلی‌لیست" onClick={() => deletePlaylist(activePlaylistData)}><Trash2 size={12} /></button>
-              </div>
-            </div>
-            <div className="collection-tracks">
-              {activePlaylistData.tracks.map((track, index) => <div className="collection-track" key={track.id}>
-                <span className="track-index">{String(index + 1).padStart(2, '0')}</span>
-                <button className="track-thumb" onClick={() => playTrack({ id: track.id, playlistId: activePlaylistData.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>{track.cover ? <img src={track.cover} alt="" /> : <Music2 size={16} />}</button>
-                <button className="track-text" onClick={() => playTrack({ id: track.id, playlistId: activePlaylistData.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><b>{track.title}</b><small>{track.artist || 'بدون نام هنرمند'}</small></button>
-                <button className="track-play" aria-label="پخش آهنگ" onClick={() => playTrack({ id: track.id, playlistId: activePlaylistData.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={14} fill="currentColor" /></button>
-                <div className="track-manage-actions">
-                  <button className="manage-icon" aria-label="ویرایش آهنگ" title="ویرایش آهنگ" onClick={() => editPlaylistTrack(activePlaylistData, track)}><Pencil size={11} /></button>
-                  <button className="manage-icon danger" aria-label="حذف آهنگ از پلی‌لیست" title="حذف از پلی‌لیست" onClick={() => deletePlaylistTrack(activePlaylistData, track)}><Trash2 size={11} /></button>
+        <aside className={'right-panel ' + (collectionExpanded ? 'expanded' : '')}>
+          <button className="right-panel-head collapsible-trigger" onClick={() => setCollectionExpanded((value) => !value)} aria-expanded={collectionExpanded}>
+            <div><span className="eyebrow">YOUR COLLECTION</span><h3>موسیقی من</h3></div>
+            <span className="collection-head-actions"><span className="collection-icon"><Album size={19} /></span><ChevronDown className={collectionExpanded ? 'chevron-open' : ''} size={16} /></span>
+          </button>
+          <div className={'collapsible-body right-panel-collapse ' + (collectionExpanded ? 'open' : '')}>
+            <div className="collapsible-body-inner right-panel-body">
+              {activePlaylistData ? <div className="active-playlist">
+                <div className="playlist-title-row">
+                  <div><b>{activePlaylistData.name}</b><small>{activePlaylistData.tracks.length} آهنگ</small></div>
+                  <div className="playlist-title-actions">
+                    <button className="privacy-chip" onClick={() => togglePlaylistPrivacy(activePlaylistData)}>{activePlaylistData.isPrivate ? <><Lock size={12} /> خصوصی</> : <><Users size={12} /> عمومی</>}</button>
+                    <button className="manage-icon" aria-label="ویرایش نام پلی‌لیست" title="ویرایش نام" onClick={() => renamePlaylist(activePlaylistData)}><Pencil size={12} /></button>
+                    <button className="manage-icon danger" aria-label="حذف پلی‌لیست" title="حذف پلی‌لیست" onClick={() => deletePlaylist(activePlaylistData)}><Trash2 size={12} /></button>
+                  </div>
                 </div>
-              </div>)}
-              {!activePlaylistData.tracks.length && <div className="collection-empty">هنوز آهنگی اضافه نشده.</div>}
-            </div>
-          </div> : <div className="collection-empty large">برای نگهداری آهنگ‌هایت یک پلی‌لیست بساز.</div>}
-          <form className="playlist-track-form" onSubmit={addTrackToPlaylist}>
-            <div className="mini-form-title"><Plus size={14} /> آپلود آهنگ به پلی‌لیست</div>
-            <label className="file-pick">
-              <Upload size={15} />
-              <span>{audioFiles.length === 1 ? audioFiles[0].name : audioFiles.length > 1 ? audioFiles.length + ' فایل انتخاب شده' : 'انتخاب یک یا چند فایل صوتی'}</span>
-              <input ref={uploadInputRef} type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.ogg,.oga,.wav,.flac,.webm,.opus" onChange={(e) => setAudioFiles(Array.from(e.target.files || []))} />
-            </label>
-            {audioFiles.length === 1 ? <>
-              <input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری)" />
-              <input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" />
-              <input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور دلخواه (اختیاری)" />
-              <p className="track-metadata-hint">اطلاعات اختیاری است؛ در صورت خالی بودن از Metadata فایل استفاده می‌شود.</p>
-            </> : audioFiles.length > 1
-              ? <p className="track-metadata-hint">تا ۲۰ آهنگ را یک‌جا انتخاب کن؛ عنوان، هنرمند و کاور هر فایل از Metadata خودش خوانده می‌شود.</p>
-              : <p className="track-metadata-hint">می‌توانی تا ۲۰ آهنگ را هم‌زمان انتخاب و در همین پلی‌لیست ذخیره کنی.</p>}
-            <button className="primary-button full-button compact" disabled={busy || !audioFiles.length}>
-              {uploadProgress?.phase === 'uploading'
-                ? 'در حال ارسال ' + uploadProgress.percent + '٪'
-                : uploadProgress?.phase === 'processing'
-                  ? 'در حال ذخیره آهنگ‌ها…'
-                  : audioFiles.length > 1 ? 'آپلود ' + audioFiles.length + ' آهنگ' : 'آپلود و ذخیره آهنگ'}
-              <ArrowDownToLine size={15} />
-            </button>
-            {uploadProgress && <div className="upload-progress" role="status" aria-live="polite">
-              <div className="upload-progress-meta">
-                <span>{uploadProgress.phase === 'uploading' ? 'ارسال فایل‌ها به سرور' : 'فایل‌ها ارسال شدند؛ در حال ثبت در کتابخانه'}</span>
-                <b>{uploadProgress.phase === 'uploading' ? formatUploadSpeed(uploadProgress.bytesPerSecond) : 'در حال پردازش'}</b>
+                <div className="collection-tracks">
+                  {activePlaylistData.tracks.map((track, index) => <div className="collection-track" key={track.id}>
+                    <span className="track-index">{String(index + 1).padStart(2, '0')}</span>
+                    <button className="track-thumb" onClick={() => playTrack({ id: track.id, playlistId: activePlaylistData.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}>{track.cover ? <img src={track.cover} alt="" /> : <Music2 size={16} />}</button>
+                    <button className="track-text" onClick={() => playTrack({ id: track.id, playlistId: activePlaylistData.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><b>{track.title}</b><small>{track.artist || 'بدون نام هنرمند'}</small></button>
+                    <button className="track-play" aria-label="پخش آهنگ" onClick={() => playTrack({ id: track.id, playlistId: activePlaylistData.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={14} fill="currentColor" /></button>
+                    <div className="track-manage-actions">
+                      <button className="manage-icon" aria-label="ویرایش آهنگ" title="ویرایش آهنگ" onClick={() => editPlaylistTrack(activePlaylistData, track)}><Pencil size={11} /></button>
+                      <button className="manage-icon danger" aria-label="حذف آهنگ از پلی‌لیست" title="حذف از پلی‌لیست" onClick={() => deletePlaylistTrack(activePlaylistData, track)}><Trash2 size={11} /></button>
+                    </div>
+                  </div>)}
+                  {!activePlaylistData.tracks.length && <div className="collection-empty">هنوز آهنگی اضافه نشده.</div>}
+                </div>
+              </div> : <div className="collection-empty large">برای نگهداری آهنگ‌هایت یک پلی‌لیست بساز.</div>}
+              <form className="playlist-track-form" onSubmit={addTrackToPlaylist}>
+                <div className="mini-form-title"><Plus size={14} /> آپلود آهنگ به پلی‌لیست</div>
+                <label className="file-pick">
+                  <Upload size={15} />
+                  <span>{audioFiles.length === 1 ? audioFiles[0].name : audioFiles.length > 1 ? audioFiles.length + ' فایل انتخاب شده' : 'انتخاب یک یا چند فایل صوتی'}</span>
+                  <input ref={uploadInputRef} type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.ogg,.oga,.wav,.flac,.webm,.opus" onChange={(e) => setAudioFiles(Array.from(e.target.files || []))} />
+                </label>
+                {audioFiles.length === 1 ? <>
+                  <input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری)" />
+                  <input value={trackArtist} onChange={(e) => setTrackArtist(e.target.value)} placeholder="نام هنرمند (اختیاری)" />
+                  <input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور دلخواه (اختیاری)" />
+                  <p className="track-metadata-hint">اطلاعات اختیاری است؛ در صورت خالی بودن از Metadata فایل استفاده می‌شود.</p>
+                </> : audioFiles.length > 1
+                  ? <p className="track-metadata-hint">تا ۲۰ آهنگ را یک‌جا انتخاب کن؛ عنوان، هنرمند و کاور هر فایل از Metadata خودش خوانده می‌شود.</p>
+                  : <p className="track-metadata-hint">می‌توانی تا ۲۰ آهنگ را هم‌زمان انتخاب و در همین پلی‌لیست ذخیره کنی.</p>}
+                <button className="primary-button full-button compact" disabled={busy || !audioFiles.length}>
+                  {uploadProgress?.phase === 'uploading'
+                    ? 'در حال ارسال ' + uploadProgress.percent + '٪'
+                    : uploadProgress?.phase === 'processing'
+                      ? 'در حال ذخیره آهنگ‌ها…'
+                      : audioFiles.length > 1 ? 'آپلود ' + audioFiles.length + ' آهنگ' : 'آپلود و ذخیره آهنگ'}
+                  <ArrowDownToLine size={15} />
+                </button>
+                {uploadProgress && <div className="upload-progress" role="status" aria-live="polite">
+                  <div className="upload-progress-meta">
+                    <span>{uploadProgress.phase === 'uploading' ? 'ارسال فایل‌ها به سرور' : 'فایل‌ها ارسال شدند؛ در حال ثبت در کتابخانه'}</span>
+                    <b>{uploadProgress.phase === 'uploading' ? formatUploadSpeed(uploadProgress.bytesPerSecond) : 'در حال پردازش'}</b>
+                  </div>
+                  <div className="upload-progress-track"><span style={{ width: uploadProgress.percent + '%' }} /></div>
+                </div>}
+              </form>
+              <div className="public-playlists">
+                <div className="mini-form-title"><Users size={14} /> پلی‌لیست‌های عمومی</div>
+                {publicPlaylists.map((playlist) => <div className="public-playlist" key={playlist.id}>
+                  <div className="public-playlist-head"><b>{playlist.name}</b><small>از {playlist.user.name}</small></div>
+                  {playlist.tracks.slice(0, 3).map((track) => <button className="public-track" key={track.id} onClick={() => playTrack({ id: track.id, playlistId: playlist.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={11} /><span>{track.title}</span></button>)}
+                </div>)}
+                {!publicPlaylists.length && <p className="empty-mini">هنوز پلی‌لیست عمومی‌ای نیست.</p>}
               </div>
-              <div className="upload-progress-track"><span style={{ width: uploadProgress.percent + '%' }} /></div>
-            </div>}
-          </form>
-          <div className="public-playlists">
-            <div className="mini-form-title"><Users size={14} /> پلی‌لیست‌های عمومی</div>
-            {publicPlaylists.map((playlist) => <div className="public-playlist" key={playlist.id}>
-              <div className="public-playlist-head"><b>{playlist.name}</b><small>از {playlist.user.name}</small></div>
-              {playlist.tracks.slice(0, 3).map((track) => <button className="public-track" key={track.id} onClick={() => playTrack({ id: track.id, playlistId: playlist.id, title: track.title, artist: track.artist || '', url: track.url, cover: track.cover || '' })}><Play size={11} /><span>{track.title}</span></button>)}
-            </div>)}
-            {!publicPlaylists.length && <p className="empty-mini">هنوز پلی‌لیست عمومی‌ای نیست.</p>}
+              <div className="right-panel-tip"><Heart size={15} /><span>پلی‌لیست‌های خصوصی فقط برای خودت قابل مشاهده‌اند.</span></div>
+            </div>
           </div>
-          <div className="right-panel-tip"><Heart size={15} /><span>پلی‌لیست‌های خصوصی فقط برای خودت قابل مشاهده‌اند.</span></div>
         </aside>
       </div>
       {notice && <div className="toast"><span className="toast-dot" />{notice}<button onClick={() => setNotice('')}><X size={14} /></button></div>}
