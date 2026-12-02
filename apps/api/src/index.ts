@@ -327,7 +327,10 @@ app.post('/api/uploads', auth, (req, _res, next) => {
         where: { id: playlistId, userId: req.userId! },
         select: { id: true, name: true, isPrivate: true }
       });
-      if (!ownedPlaylist) return res.status(404).json({ error: 'پلی‌لیست انتخاب‌شده پیدا نشد.' });
+      if (!ownedPlaylist) {
+        await Promise.all(files.map((file) => unlink(file.path).catch(() => undefined)));
+        return res.status(404).json({ error: 'پلی‌لیست انتخاب‌شده پیدا نشد.' });
+      }
       playlist = ownedPlaylist;
     } else {
       playlist = await prisma.playlist.create({
@@ -666,6 +669,17 @@ io.on('connection', async (socket) => {
       };
     } else if (action === 'next' || action === 'previous' || action === 'ended') {
       const expectedTrackId = typeof payload.expectedTrackId === 'string' ? payload.expectedTrackId : '';
+      if (action === 'ended' && !expectedTrackId && !room.currentTrackId
+        && room.isPlaying && String(payload.expectedTrackUrl || '') === String(room.currentTrackUrl || '')) {
+        const stopped = await prisma.room.updateMany({
+          where: { id: room.id, currentTrackId: null, currentTrackUrl: room.currentTrackUrl, isPlaying: true },
+          data: { isPlaying: false, positionSeconds: 0, playbackUpdatedAt: now }
+        });
+        if (!stopped.count) return;
+        const updated = await prisma.room.findUnique({ where: { id: room.id } });
+        if (updated) io.to('room:' + room.id).emit('playback:update', playbackSnapshot(updated));
+        return;
+      }
       if (!expectedTrackId || expectedTrackId !== room.currentTrackId) return;
       if (action === 'ended' && !room.isPlaying) return;
 
