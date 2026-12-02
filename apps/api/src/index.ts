@@ -607,7 +607,7 @@ io.on('connection', async (socket) => {
     const member = await roomMember(roomId, userId);
     if (!member || !socket.rooms.has('room:' + roomId)) return;
     const action = String(payload.action || '');
-    if (action !== 'ended' && !member.canControl) {
+    if (!member.canControl) {
       return socket.emit('error:message', { message: 'دسترسی کنترل پخش برای شما غیرفعال است.' });
     }
 
