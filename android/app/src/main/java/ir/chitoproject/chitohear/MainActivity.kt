@@ -54,7 +54,10 @@ class MainActivity : Activity() {
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             allowFileAccess = false
-            allowContentAccess = false
+            // Android's document picker returns content:// URIs. WebView must
+            // be allowed to read those URIs or the selected audio never reaches
+            // the HTML file input.
+            allowContentAccess = true
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
         }
@@ -99,11 +102,7 @@ class MainActivity : Activity() {
             ): Boolean {
                 this@MainActivity.fileChooserCallback?.onReceiveValue(null)
                 this@MainActivity.fileChooserCallback = filePathCallback
-                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "audio/*"
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                }
+                val intent = createFileChooserIntent(fileChooserParams)
                 return try {
                     startActivityForResult(
                         Intent.createChooser(intent, "انتخاب فایل صوتی"),
@@ -169,9 +168,57 @@ class MainActivity : Activity() {
         if (requestCode != FILE_CHOOSER_REQUEST) return
         val callback = fileChooserCallback ?: return
         fileChooserCallback = null
-        callback.onReceiveValue(
-            if (resultCode == RESULT_OK) WebChromeClient.FileChooserParams.parseResult(resultCode, data) else null
-        )
+        val selectedUris = if (resultCode == RESULT_OK) extractSelectedUris(data) else null
+        selectedUris?.forEach { uri ->
+            // ACTION_OPEN_DOCUMENT can grant a persistable read permission;
+            // ACTION_GET_CONTENT may reject it, so this is deliberately best effort.
+            runCatching {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
+        callback.onReceiveValue(selectedUris)
+    }
+
+    private fun createFileChooserIntent(params: WebChromeClient.FileChooserParams?): Intent {
+        val intent = runCatching { params?.createIntent() }.getOrNull()
+            ?: Intent(Intent.ACTION_OPEN_DOCUMENT)
+        return intent.apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            // Keep the picker focused on audio while retaining compatibility
+            // with file managers that ignore a narrow MIME subtype list.
+            type = "audio/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf(
+                    "audio/*",
+                    "audio/mpeg",
+                    "audio/mp4",
+                    "audio/aac",
+                    "audio/ogg",
+                    "audio/wav",
+                    "audio/flac",
+                    "audio/webm",
+                    "audio/opus"
+                )
+            )
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+    }
+
+    private fun extractSelectedUris(data: Intent?): Array<Uri>? {
+        val uris = LinkedHashSet<Uri>()
+        data?.clipData?.let { clipData ->
+            for (index in 0 until clipData.itemCount) {
+                clipData.getItemAt(index).uri?.let(uris::add)
+            }
+        }
+        data?.data?.let(uris::add)
+        return uris.takeIf { it.isNotEmpty() }?.toTypedArray()
     }
 
     override fun onResume() {
