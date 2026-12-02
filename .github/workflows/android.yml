@@ -53,6 +53,17 @@ jobs:
           grep -q "sdkVersion:'26'" /tmp/apk-badging.txt
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -v 4 "$APK"
           sha256sum "$APK"
+      - name: Install APK on Android 16 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          script: |
+            adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+            adb shell pm path ir.chitoproject.chitohear
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
