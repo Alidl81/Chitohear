@@ -23,10 +23,8 @@ type PlaylistTrack = { id: string; playlistId: string; title: string; artist: st
 type Playlist = { id: string; name: string; isPrivate: boolean; tracks: PlaylistTrack[] };
 type PublicPlaylist = Playlist & { user: { id: string; name: string } };
 type OnlineUser = { id: string; name: string };
-type UploadProgress = {
-  phase: 'uploading' | 'processing';
-  percent: number;
-  bytesPerSecond: number;
+type UploadTransferProgress = { phase: 'uploading' | 'processing'; percent: number; bytesPerSecond: number };
+type UploadProgress = UploadTransferProgress & {
   completedFiles: number;
   totalFiles: number;
   currentFile: string;
@@ -83,7 +81,7 @@ function uploadWithProgress<T>(
   path: string,
   token: string,
   body: FormData,
-  onProgress: (progress: UploadProgress) => void
+  onProgress: (progress: UploadTransferProgress) => void
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -1210,7 +1208,7 @@ export default function Home() {
                 <button className="primary-button full-button compact" disabled={busy || !audioFiles.length}>
                   {uploadProgress
                     ? (uploadProgress.phase === 'uploading' ? 'آپلود فایل ' : 'ثبت فایل ') +
-                      Math.min(uploadProgress.completedFiles + (uploadProgress.phase === 'uploading' ? 1 : 0), uploadProgress.totalFiles) +
+                      Math.min(uploadProgress.completedFiles + 1, uploadProgress.totalFiles) +
                       ' از ' + uploadProgress.totalFiles + ' · ' + uploadProgress.percent + '٪'
                     : audioFiles.length > 1 ? 'آپلود ترتیبی ' + audioFiles.length + ' آهنگ' : 'آپلود و ذخیره آهنگ'}
                   <ArrowDownToLine size={15} />
