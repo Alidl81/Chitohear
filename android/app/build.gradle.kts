@@ -13,6 +13,14 @@ android {
         versionName = "0.1.0"
         buildConfigField("String", "CHITOHEAR_BASE_URL", "\"https://music.chitoproject.ir:9443\"")
     }
+    // Sign debug APK with both legacy v1 and modern v2 schemes for wider
+    // installer compatibility (including OEM package installers).
+    signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+        }
+    }
     buildFeatures { buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
