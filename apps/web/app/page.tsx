@@ -263,6 +263,7 @@ export default function Home() {
         if (roomRef.current?.id !== roomId) return;
         roomRef.current = result.room;
         setRoom(result.room);
+        if (result.room.playback.currentTrack?.playlistId) setRoomPlaylistId(result.room.playback.currentTrack.playlistId);
         setJoinedRoomId(roomId);
         window.localStorage.setItem('chitohear-active-room', roomId);
       }
@@ -273,6 +274,7 @@ export default function Home() {
     const data = await request<{ room: Room }>('/rooms/' + id, authToken);
     roomRef.current = data.room;
     setRoom(data.room);
+    if (data.room.playback.currentTrack?.playlistId) setRoomPlaylistId(data.room.playback.currentTrack.playlistId);
     setJoinedRoomId('');
     window.localStorage.setItem('chitohear-active-room', id);
     setDrawerOpen(false);
@@ -389,6 +391,7 @@ export default function Home() {
     socket.on('playback:update', (playback: Playback) => {
       if (roomRef.current?.id !== playback.roomId) return;
       setPlaybackTick(0);
+      if (playback.currentTrack?.playlistId) setRoomPlaylistId(playback.currentTrack.playlistId);
       setRoom((previous) => previous?.id === playback.roomId ? { ...previous, playback } : previous);
     });
     socket.on('chat:new', (message: Message) => {
@@ -709,6 +712,7 @@ export default function Home() {
           : item);
       });
       setActivePlaylist(uploadData.playlist.id);
+      setRoomPlaylistId(uploadData.playlist.id);
       if (!uploadData.playlist.isPrivate) {
         await loadPublicPlaylists(token);
       }
