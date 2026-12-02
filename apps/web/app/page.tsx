@@ -23,7 +23,14 @@ type PlaylistTrack = { id: string; playlistId: string; title: string; artist: st
 type Playlist = { id: string; name: string; isPrivate: boolean; tracks: PlaylistTrack[] };
 type PublicPlaylist = Playlist & { user: { id: string; name: string } };
 type OnlineUser = { id: string; name: string };
-type UploadProgress = { phase: 'uploading' | 'processing'; percent: number; bytesPerSecond: number };
+type UploadProgress = {
+  phase: 'uploading' | 'processing';
+  percent: number;
+  bytesPerSecond: number;
+  completedFiles: number;
+  totalFiles: number;
+  currentFile: string;
+};
 type ThemeViewTransition = { finished: Promise<void> };
 type NativePlaybackBridge = {
   isAvailable: () => boolean;
@@ -92,10 +99,10 @@ function uploadWithProgress<T>(
       if (!event.lengthComputable) return;
       const now = performance.now();
       const elapsedMs = now - lastAt;
-      if (elapsedMs >= 150 && event.loaded >= lastLoaded) {
+      if (elapsedMs >= 60 && event.loaded >= lastLoaded) {
         const instantSpeed = (event.loaded - lastLoaded) / (elapsedMs / 1000);
         smoothedSpeed = smoothedSpeed > 0
-          ? smoothedSpeed * 0.65 + instantSpeed * 0.35
+          ? smoothedSpeed * 0.55 + instantSpeed * 0.45
           : instantSpeed;
         lastLoaded = event.loaded;
         lastAt = now;
@@ -774,39 +781,85 @@ export default function Home() {
 
   async function addTrackToPlaylist(event: FormEvent) {
     event.preventDefault();
-    if (!audioFiles.length) return showNotice('ابتدا یک یا چند فایل صوتی انتخاب کنید.');
+    const selectedFiles = [...audioFiles];
+    if (!selectedFiles.length) return showNotice('ابتدا یک یا چند فایل صوتی انتخاب کنید.');
+    if (selectedFiles.length > 20) return showNotice('در هر نوبت حداکثر ۲۰ آهنگ انتخاب کنید.');
+
     setBusy(true);
-    setUploadProgress({ phase: 'uploading', percent: 0, bytesPerSecond: 0 });
+    const totalBytes = Math.max(1, selectedFiles.reduce((sum, file) => sum + file.size, 0));
+    let completedBytes = 0;
+    let targetPlaylistId = activePlaylist;
+    let targetPlaylist: { id: string; name: string; isPrivate: boolean } | null = null;
+    const uploadedTracks: PlaylistTrack[] = [];
+    setUploadProgress({
+      phase: 'uploading',
+      percent: 0,
+      bytesPerSecond: 0,
+      completedFiles: 0,
+      totalFiles: selectedFiles.length,
+      currentFile: selectedFiles[0].name
+    });
+
     try {
-      const form = new FormData();
-      audioFiles.forEach((file) => form.append('audio', file));
-      if (activePlaylist) form.append('playlistId', activePlaylist);
-      if (audioFiles.length === 1) {
-        if (trackTitle.trim()) form.append('title', trackTitle.trim());
-        if (trackArtist.trim()) form.append('artist', trackArtist.trim());
-        if (trackCover.trim()) form.append('cover', trackCover.trim());
+      // Keep one file in flight per user. Separate users still upload independently;
+      // no global server queue or artificial bandwidth throttle is introduced.
+      for (let index = 0; index < selectedFiles.length; index += 1) {
+        const file = selectedFiles[index];
+        const form = new FormData();
+        form.append('audio', file, file.name);
+        if (targetPlaylistId) form.append('playlistId', targetPlaylistId);
+        if (selectedFiles.length === 1) {
+          if (trackTitle.trim()) form.append('title', trackTitle.trim());
+          if (trackArtist.trim()) form.append('artist', trackArtist.trim());
+          if (trackCover.trim()) form.append('cover', trackCover.trim());
+        }
+
+        const uploadData = await uploadWithProgress<{
+          track?: PlaylistTrack;
+          tracks?: PlaylistTrack[];
+          playlist: { id: string; name: string; isPrivate: boolean };
+        }>('/uploads', token, form, (progress) => {
+          const currentFileBytes = file.size * (progress.percent / 100);
+          setUploadProgress({
+            ...progress,
+            percent: Math.min(100, Math.round(((completedBytes + currentFileBytes) / totalBytes) * 100)),
+            completedFiles: index,
+            totalFiles: selectedFiles.length,
+            currentFile: file.name
+          });
+        });
+
+        const uploadedTrack = uploadData.tracks?.[0] || uploadData.track;
+        if (!uploadedTrack) throw new Error('سرور فایل را دریافت کرد اما اطلاعات آهنگ را برنگرداند.');
+        targetPlaylistId = uploadData.playlist.id;
+        targetPlaylist = uploadData.playlist;
+        uploadedTracks.push(uploadedTrack);
+        completedBytes += file.size;
+
+        // Publish each completed track immediately in the local UI. The API also
+        // emits the playlist change after each file, so other listeners stay live.
+        setPlaylists((previous) => {
+          const exists = previous.some((item) => item.id === uploadData.playlist.id);
+          if (!exists) return [...previous, { ...uploadData.playlist, tracks: [uploadedTrack] }];
+          return previous.map((item) => item.id === uploadData.playlist.id
+            ? { ...item, tracks: [...item.tracks.filter((track) => track.id !== uploadedTrack.id), uploadedTrack] }
+            : item);
+        });
+        setActivePlaylist(targetPlaylistId);
+        setRoomPlaylistId(targetPlaylistId);
+        setUploadProgress({
+          phase: index + 1 === selectedFiles.length ? 'processing' : 'uploading',
+          percent: Math.min(100, Math.round((completedBytes / totalBytes) * 100)),
+          bytesPerSecond: 0,
+          completedFiles: index + 1,
+          totalFiles: selectedFiles.length,
+          currentFile: selectedFiles[index + 1]?.name || file.name
+        });
       }
 
-      const uploadData = await uploadWithProgress<{
-        track: PlaylistTrack;
-        tracks?: PlaylistTrack[];
-        playlist: { id: string; name: string; isPrivate: boolean };
-      }>('/uploads', token, form, setUploadProgress);
-      const uploadedTracks = uploadData.tracks?.length ? uploadData.tracks : [uploadData.track];
-
-      setPlaylists((previous) => {
-        const exists = previous.some((item) => item.id === uploadData.playlist.id);
-        if (!exists) return [...previous, { ...uploadData.playlist, tracks: uploadedTracks }];
-        return previous.map((item) => item.id === uploadData.playlist.id
-          ? { ...item, tracks: [...item.tracks, ...uploadedTracks] }
-          : item);
-      });
-      setActivePlaylist(uploadData.playlist.id);
-      setRoomPlaylistId(uploadData.playlist.id);
-      if (!uploadData.playlist.isPrivate) {
-        await loadPublicPlaylists(token);
+      if (targetPlaylist && !targetPlaylist.isPrivate) {
+        await loadPublicPlaylists(token).catch((error) => console.warn('Could not refresh public playlists after upload:', error));
       }
-
       setTrackTitle('');
       setTrackArtist('');
       setTrackCover('');
@@ -814,9 +867,15 @@ export default function Home() {
       if (uploadInputRef.current) uploadInputRef.current.value = '';
       showNotice(uploadedTracks.length === 1
         ? 'آهنگ آپلود و به پلی‌لیست اضافه شد.'
-        : uploadedTracks.length + ' آهنگ آپلود و به پلی‌لیست اضافه شدند.');
+        : uploadedTracks.length + ' آهنگ به‌ترتیب آپلود و به پلی‌لیست اضافه شدند.');
     } catch (error) {
-      showNotice(error instanceof Error ? error.message : 'آپلود آهنگ انجام نشد.');
+      const remainingFiles = selectedFiles.slice(uploadedTracks.length);
+      setAudioFiles(remainingFiles);
+      if (uploadInputRef.current) uploadInputRef.current.value = '';
+      const reason = error instanceof Error ? error.message : 'آپلود آهنگ انجام نشد.';
+      showNotice(uploadedTracks.length
+        ? uploadedTracks.length + ' آهنگ آپلود شد؛ ' + remainingFiles.length + ' فایل باقی مانده است. ' + reason
+        : reason);
     } finally {
       setBusy(false);
       setUploadProgress(null);
@@ -1149,16 +1208,18 @@ export default function Home() {
                   ? <p className="track-metadata-hint">تا ۲۰ آهنگ را یک‌جا انتخاب کن؛ عنوان، هنرمند و کاور هر فایل از Metadata خودش خوانده می‌شود.</p>
                   : <p className="track-metadata-hint">می‌توانی تا ۲۰ آهنگ را هم‌زمان انتخاب و در همین پلی‌لیست ذخیره کنی.</p>}
                 <button className="primary-button full-button compact" disabled={busy || !audioFiles.length}>
-                  {uploadProgress?.phase === 'uploading'
-                    ? 'در حال ارسال ' + uploadProgress.percent + '٪'
-                    : uploadProgress?.phase === 'processing'
-                      ? 'در حال ذخیره آهنگ‌ها…'
-                      : audioFiles.length > 1 ? 'آپلود ' + audioFiles.length + ' آهنگ' : 'آپلود و ذخیره آهنگ'}
+                  {uploadProgress
+                    ? (uploadProgress.phase === 'uploading' ? 'آپلود فایل ' : 'ثبت فایل ') +
+                      Math.min(uploadProgress.completedFiles + (uploadProgress.phase === 'uploading' ? 1 : 0), uploadProgress.totalFiles) +
+                      ' از ' + uploadProgress.totalFiles + ' · ' + uploadProgress.percent + '٪'
+                    : audioFiles.length > 1 ? 'آپلود ترتیبی ' + audioFiles.length + ' آهنگ' : 'آپلود و ذخیره آهنگ'}
                   <ArrowDownToLine size={15} />
                 </button>
                 {uploadProgress && <div className="upload-progress" role="status" aria-live="polite">
                   <div className="upload-progress-meta">
-                    <span>{uploadProgress.phase === 'uploading' ? 'ارسال فایل‌ها به سرور' : 'فایل‌ها ارسال شدند؛ در حال ثبت در کتابخانه'}</span>
+                    <span>{uploadProgress.phase === 'uploading'
+                      ? 'در حال ارسال: ' + uploadProgress.currentFile
+                      : 'در حال ثبت: ' + uploadProgress.currentFile}</span>
                     <b>{uploadProgress.phase === 'uploading' ? formatUploadSpeed(uploadProgress.bytesPerSecond) : 'در حال پردازش'}</b>
                   </div>
                   <div className="upload-progress-track"><span style={{ width: uploadProgress.percent + '%' }} /></div>

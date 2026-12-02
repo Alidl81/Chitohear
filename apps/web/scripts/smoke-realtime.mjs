@@ -141,6 +141,25 @@ async function main() {
     assert.equal(batchUpload.tracks.length, 2);
     assert.equal(batchUpload.tracks[0].position + 1, batchUpload.tracks[1].position);
 
+    // Exercise the same per-file sequential request pattern used by the mobile upload queue.
+    const sequentialOneForm = new FormData();
+    sequentialOneForm.append('playlistId', createdPlaylist.playlist.id);
+    sequentialOneForm.append('audio', new Blob([wav], { type: 'audio/wav' }), 'serial-one.wav');
+    const serialOneEvent = waitFor(ownerSocket, 'playlist:changed');
+    const serialOne = await api('/api/uploads', owner.token, { method: 'POST', body: sequentialOneForm });
+    await serialOneEvent;
+    assert.ok(serialOne.track?.id);
+    assert.equal(serialOne.playlist.id, createdPlaylist.playlist.id);
+
+    const sequentialTwoForm = new FormData();
+    sequentialTwoForm.append('playlistId', createdPlaylist.playlist.id);
+    sequentialTwoForm.append('audio', new Blob([wav], { type: 'audio/wav' }), 'serial-two.wav');
+    const serialTwoEvent = waitFor(ownerSocket, 'playlist:changed');
+    const serialTwo = await api('/api/uploads', owner.token, { method: 'POST', body: sequentialTwoForm });
+    await serialTwoEvent;
+    assert.ok(serialTwo.track?.id);
+    assert.equal(serialTwo.track.position, serialOne.track.position + 1);
+
     const startedPlayback = waitFor(guestSocket, 'playback:update');
     ownerSocket.emit('playback:command', {
       roomId, action: 'track',
@@ -195,7 +214,7 @@ async function main() {
     assert.equal(recovered.text, 'message during reconnect');
     await emitAck(guestSocket, 'room:join', { roomId });
 
-    console.log('Realtime smoke test passed: room join, chat, public playlist events, batch uploads, queue auto-advance, previous/next controls, and reconnect recovery.');
+    console.log('Realtime smoke test passed: room join, chat, public playlist events, batch and sequential uploads, queue auto-advance, previous/next controls, and reconnect recovery.');
   } finally {
     ownerSocket.disconnect();
     guestSocket.disconnect();
