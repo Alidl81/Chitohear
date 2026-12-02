@@ -65,3 +65,17 @@ Chitohear is a room synchronization and playlist application, not a licensed mus
 - pnpm --filter @chitohear/api db:push — apply the Prisma schema to the configured database.
 - docker compose up -d --build — build and start production containers.
 - docker compose logs -f api — inspect API logs.
+
+
+## Android app (native background playback)
+
+The Android client lives in the `android/` directory. It keeps the existing Chitohear web interface inside a trusted WebView while routing audio to a native Media3 ExoPlayer hosted by a `MediaSessionService`. The native service maintains its own authenticated Socket.IO connection to the same room, so playback can continue and follow room updates while the WebView is backgrounded or the screen is locked.
+
+The Android app is configured for:
+
+- Production server: https://music.chitoproject.ir:9443
+- Native background playback and Android media notification / lock-screen controls.
+- Native Socket.IO room synchronization using the same signed-in Chitohear session.
+- Audio file selection from Android's document picker.
+
+Open the `android/` folder in Android Studio, or run `./gradlew :app:assembleDebug` from that folder. The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions also builds and publishes the debug APK as an artifact.

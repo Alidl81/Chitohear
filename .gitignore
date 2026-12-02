@@ -12,3 +12,10 @@ data/uploads/*
 
 !apps/api/.env.example
 !apps/web/.env.local.example
+
+# Android / Gradle
+.gradle/
+**/.gradle/
+android/local.properties
+android/build/
+android/app/build/
