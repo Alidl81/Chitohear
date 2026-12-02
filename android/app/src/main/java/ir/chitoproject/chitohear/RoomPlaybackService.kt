@@ -188,10 +188,11 @@ class RoomPlaybackService : MediaSessionService() {
             return
         }
         disconnectSocket()
+        clearPlayer()
+        canControlRoom = false
         authToken = token
         activeUserId = userId
         activeRoomId = roomId
-        canControlRoom = false
         getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit()
             .putString(EXTRA_TOKEN, token)
             .putString(EXTRA_USER_ID, userId)
@@ -382,7 +383,6 @@ class RoomPlaybackService : MediaSessionService() {
         activeTrackId = ""
         activeTrackUrl = ""
         activeTrackKey = ""
-        canControlRoom = false
         if (::exoPlayer.isInitialized) {
             withServerState {
                 exoPlayer.pause()
@@ -405,6 +405,7 @@ class RoomPlaybackService : MediaSessionService() {
         authToken = ""
         activeUserId = ""
         activeRoomId = ""
+        canControlRoom = false
         getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().clear().apply()
         clearPlayer()
         stopForeground(STOP_FOREGROUND_REMOVE)

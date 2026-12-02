@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -22,6 +23,7 @@ import androidx.core.content.ContextCompat
 class MainActivity : Activity() {
     private lateinit var webView: WebView
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+    @Volatile private var trustedPageLoaded = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,6 +53,16 @@ class MainActivity : Activity() {
         )
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                trustedPageLoaded = url?.let { isTrustedUrl(Uri.parse(it)) } == true
+                super.onPageStarted(view, url, favicon)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                trustedPageLoaded = url?.let { isTrustedUrl(Uri.parse(it)) } == true
+                super.onPageFinished(view, url)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -111,10 +123,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun isTrustedPage(): Boolean {
-        val current = webView.url ?: return false
-        return isTrustedUrl(Uri.parse(current))
-    }
+    private fun isTrustedPage(): Boolean = trustedPageLoaded
 
     private fun isTrustedUrl(uri: Uri): Boolean =
         uri.scheme == "https" && uri.host == "music.chitoproject.ir" && uri.port == 9443
@@ -152,6 +161,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null
+        trustedPageLoaded = false
         if (::webView.isInitialized) {
             webView.removeJavascriptInterface("ChitohearAndroid")
             webView.stopLoading()
