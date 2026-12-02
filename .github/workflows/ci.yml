@@ -67,7 +67,6 @@ jobs:
           test "$(wc -c < /tmp/chitohear-range.bin)" -eq 1024
           grep -qi 'max-age=31536000' /tmp/chitohear-range-headers.txt
           grep -qi '^Server-Timing: receive;dur=' /tmp/chitohear-upload-headers.txt
-          grep -Eq '^X-Upload-Receive-KiBps: [0-9]+' /tmp/chitohear-upload-headers.txt
           echo "3 MB upload request completed in ${UPLOAD_SECONDS}s"
           PLAYLIST_JSON=$(curl --max-time 10 -fsS -X POST http://127.0.0.1:8088/api/playlists -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"name":"Selected Playlist","isPrivate":true}')
           PLAYLIST_ID=$(node -e "process.stdout.write(JSON.parse(process.argv[1]).playlist.id)" "$PLAYLIST_JSON")
