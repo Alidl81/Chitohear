@@ -130,7 +130,7 @@ class MainActivity : Activity() {
         val callback = fileChooserCallback ?: return
         fileChooserCallback = null
         callback.onReceiveValue(
-            if (resultCode == RESULT_OK) FileChooserParams.parseResult(resultCode, data) else null
+            if (resultCode == RESULT_OK) WebChromeClient.FileChooserParams.parseResult(resultCode, data) else null
         )
     }
 
