@@ -1195,7 +1195,7 @@ export default function Home() {
                 <label className="file-pick">
                   <Upload size={15} />
                   <span>{audioFiles.length === 1 ? audioFiles[0].name : audioFiles.length > 1 ? audioFiles.length + ' فایل انتخاب شده' : 'انتخاب یک یا چند فایل صوتی'}</span>
-                  <input ref={uploadInputRef} type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.ogg,.oga,.wav,.flac,.webm,.opus" onChange={(e) => setAudioFiles(Array.from(e.target.files || []))} />
+                  <input ref={uploadInputRef} type="file" multiple disabled={busy} accept="audio/*,.mp3,.m4a,.aac,.ogg,.oga,.wav,.flac,.webm,.opus" onChange={(e) => setAudioFiles(Array.from(e.target.files || []))} />
                 </label>
                 {audioFiles.length === 1 ? <>
                   <input value={trackTitle} onChange={(e) => setTrackTitle(e.target.value)} placeholder="عنوان آهنگ (اختیاری)" />
@@ -1203,8 +1203,8 @@ export default function Home() {
                   <input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور دلخواه (اختیاری)" />
                   <p className="track-metadata-hint">اطلاعات اختیاری است؛ در صورت خالی بودن از Metadata فایل استفاده می‌شود.</p>
                 </> : audioFiles.length > 1
-                  ? <p className="track-metadata-hint">تا ۲۰ آهنگ را یک‌جا انتخاب کن؛ عنوان، هنرمند و کاور هر فایل از Metadata خودش خوانده می‌شود.</p>
-                  : <p className="track-metadata-hint">می‌توانی تا ۲۰ آهنگ را هم‌زمان انتخاب و در همین پلی‌لیست ذخیره کنی.</p>}
+                  ? <p className="track-metadata-hint">تا ۲۰ آهنگ انتخاب کن؛ هر فایل به‌ترتیب و با استفاده از اطلاعات داخلی خودش آپلود می‌شود.</p>
+                  : <p className="track-metadata-hint">می‌توانی تا ۲۰ آهنگ انتخاب کنی؛ فایل‌ها بدون محدودیت سرعت و به‌ترتیب ارسال می‌شوند.</p>}
                 <button className="primary-button full-button compact" disabled={busy || !audioFiles.length}>
                   {uploadProgress
                     ? (uploadProgress.phase === 'uploading' ? 'آپلود فایل ' : 'ثبت فایل ') +
