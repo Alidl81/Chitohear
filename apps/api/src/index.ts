@@ -359,7 +359,7 @@ app.post('/api/uploads', auth, (req, _res, next) => {
           if (!useOverrides || !overrideArtist) artist = metadata.common.artist?.trim() || '';
           const picture = metadata.common.picture?.[0];
           const duration = metadata.format.duration;
-          var durationSeconds = typeof duration === 'number' && Number.isFinite(duration) && duration > 0
+          durationSeconds = typeof duration === 'number' && Number.isFinite(duration) && duration > 0
             ? duration
             : null;
           const coverExtensions: Record<string, string> = {
