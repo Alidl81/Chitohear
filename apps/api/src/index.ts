@@ -149,16 +149,18 @@ function asyncRoute(fn: (req: AuthedRequest, res: Response) => Promise<unknown>)
   };
 }
 
-function getPlaybackPosition(room: { isPlaying: boolean; positionSeconds: number; playbackUpdatedAt: Date }) {
+function getPlaybackPosition(room: { isPlaying: boolean; positionSeconds: number; playbackUpdatedAt: Date }, now = Date.now()) {
   if (!room.isPlaying) return room.positionSeconds;
-  return room.positionSeconds + Math.max(0, (Date.now() - room.playbackUpdatedAt.getTime()) / 1000);
+  return room.positionSeconds + Math.max(0, (now - room.playbackUpdatedAt.getTime()) / 1000);
 }
 
 function playbackSnapshot(room: any) {
+  const serverTime = Date.now();
   return {
     roomId: room.id,
     isPlaying: room.isPlaying,
-    positionSeconds: getPlaybackPosition(room),
+    positionSeconds: getPlaybackPosition(room, serverTime),
+    serverTime,
     currentTrack: room.currentTrackUrl ? {
       id: room.currentTrackId || undefined,
       playlistId: room.currentPlaylistId || undefined,
@@ -365,22 +367,12 @@ app.post('/api/uploads', auth, (req, _res, next) => {
   const coverPaths: string[] = [];
 
   try {
-    let playlist: { id: string; name: string; isPrivate: boolean };
-    if (playlistId) {
-      const ownedPlaylist = await prisma.playlist.findFirst({
-        where: { id: playlistId, userId: req.userId! },
-        select: { id: true, name: true, isPrivate: true }
-      });
-      if (!ownedPlaylist) {
-        await Promise.all(files.map((file) => unlink(file.path).catch(() => undefined)));
-        return res.status(404).json({ error: 'پلی‌لیست انتخاب‌شده پیدا نشد.' });
-      }
-      playlist = ownedPlaylist;
-    } else {
-      playlist = await prisma.playlist.create({
-        data: { userId: req.userId!, name: 'موسیقی من', isPrivate: true },
-        select: { id: true, name: true, isPrivate: true }
-      });
+    if (playlistId && !(await prisma.playlist.findFirst({
+      where: { id: playlistId, userId: req.userId! },
+      select: { id: true }
+    }))) {
+      await Promise.all(files.map((file) => unlink(file.path).catch(() => undefined)));
+      return res.status(404).json({ error: 'پلی‌لیست انتخاب‌شده پیدا نشد.' });
     }
 
     const metadataStartedAt = Date.now();
@@ -395,11 +387,7 @@ app.post('/api/uploads', auth, (req, _res, next) => {
       try {
           const metadata = await parseFile(file.path, {
             duration: true,
-            // Embedded artwork is useful for a single upload, but decoding
-            // every cover in a batch adds avoidable CPU and disk work after the
-            // bytes have already arrived. Multi-file uploads use filename and
-            // duration metadata so the queue can advance immediately.
-            skipCovers: !singleFile || Boolean(overrideCover)
+            skipCovers: Boolean(overrideCover)
           });
           if (!useOverrides || !overrideTitle) title = metadata.common.title?.trim() || title;
           if (!useOverrides || !overrideArtist) artist = metadata.common.artist?.trim() || '';
@@ -441,10 +429,25 @@ app.post('/api/uploads', auth, (req, _res, next) => {
     const metadataMs = Math.max(0, Date.now() - metadataStartedAt);
 
     const databaseStartedAt = Date.now();
-    const startPosition = await prisma.playlistTrack.count({ where: { playlistId: playlist.id } });
-    const tracks = await prisma.$transaction(preparedTracks.map((track, index) => prisma.playlistTrack.create({
-      data: { ...track, playlistId: playlist.id, position: startPosition + index }
-    })));
+    const { playlist, tracks } = await prisma.$transaction(async (tx) => {
+      const selection = { id: true, name: true, isPrivate: true } as const;
+      const playlist = playlistId
+        ? await tx.playlist.findFirstOrThrow({ where: { id: playlistId, userId: req.userId! }, select: selection })
+        : await tx.playlist.create({ data: { userId: req.userId!, name: 'موسیقی من', isPrivate: true }, select: selection });
+      let startPosition = 0;
+      if (playlistId) {
+        // Serialize uploads to the same playlist so concurrent batches do not interleave.
+        await tx.$queryRaw`SELECT id FROM "Playlist" WHERE id = ${playlist.id} FOR UPDATE`;
+        const { _max } = await tx.playlistTrack.aggregate({
+          where: { playlistId: playlist.id }, _max: { position: true }
+        });
+        startPosition = (_max.position ?? -1) + 1;
+      }
+      const tracks = await tx.playlistTrack.createManyAndReturn({
+        data: preparedTracks.map((track, index) => ({ ...track, playlistId: playlist.id, position: startPosition + index }))
+      });
+      return { playlist, tracks: tracks.sort((first, second) => first.position - second.position) };
+    });
     const databaseMs = Math.max(0, Date.now() - databaseStartedAt);
     const totalMs = Math.max(0, Date.now() - uploadStartedAt);
     const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
@@ -569,12 +572,16 @@ app.delete('/api/playlists/:id/tracks/:trackId', auth, asyncRoute(async (req, re
   return res.json({ ok: true });
 }));
 
-io.use((socket, next) => {
+io.use(async (socket, next) => {
   try {
     const token = String(socket.handshake.auth?.token || '');
     const decoded = jwt.verify(token, JWT_SECRET) as JwtPayload;
     if (!decoded.sub) return next(new Error('unauthorized'));
-    socket.data.userId = String(decoded.sub);
+    const user = await prisma.user.findUnique({
+      where: { id: String(decoded.sub) }, select: { id: true, name: true, email: true }
+    });
+    if (!user) return next(new Error('unauthorized'));
+    socket.data.user = user;
     next();
   } catch {
     next(new Error('unauthorized'));
@@ -582,30 +589,36 @@ io.use((socket, next) => {
 });
 
 io.on('connection', async (socket) => {
-  const userId = String(socket.data.userId);
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, name: true, email: true } });
-  if (!user) return socket.disconnect(true);
+  const user: OnlineProfile = socket.data.user;
+  const userId = user.id;
   onlineProfiles.set(userId, user);
   const sockets = onlineSockets.get(userId) || new Set<string>();
   sockets.add(socket.id);
   onlineSockets.set(userId, sockets);
   socket.join('user:' + userId);
-  io.emit('presence:update', await onlineSnapshot());
+  let joinAttempt = 0;
 
   socket.on('room:join', async (
     payload: { roomId?: string },
     acknowledge?: (result: { ok: boolean; room?: ReturnType<typeof roomPayload>; error?: string }) => void
   ) => {
+    const attempt = ++joinAttempt;
+    const roomId = String(payload?.roomId || '');
+    const channel = 'room:' + roomId;
     try {
-      const roomId = String(payload?.roomId || '');
-      for (const activeRoom of socket.rooms) {
-        if (activeRoom.startsWith('room:')) socket.leave(activeRoom);
-      }
-      if (!roomId || !(await roomMember(roomId, userId))) {
+      const member = roomId && await roomMember(roomId, userId);
+      if (attempt !== joinAttempt || !socket.connected) return;
+      if (!member) {
+        await socket.leave(channel);
         acknowledge?.({ ok: false, error: 'عضو این اتاق نیستید.' });
         return;
       }
 
+      for (const activeRoom of socket.rooms) {
+        if (activeRoom.startsWith('room:') && activeRoom !== channel) await socket.leave(activeRoom);
+      }
+      if (attempt !== joinAttempt || !socket.connected) return;
+      await socket.join(channel);
       const room = await prisma.room.findUnique({
         where: { id: roomId },
         include: {
@@ -613,16 +626,31 @@ io.on('connection', async (socket) => {
           messages: { take: 60, orderBy: { createdAt: 'desc' }, include: { user: { select: { id: true, name: true } } } }
         }
       });
-      if (!room) {
+      if (attempt !== joinAttempt || !socket.connected) return;
+      if (!room?.members.some((item) => item.userId === userId)) {
+        await socket.leave(channel);
         acknowledge?.({ ok: false, error: 'اتاق پیدا نشد.' });
         return;
       }
 
-      await socket.join('room:' + roomId);
       acknowledge?.({ ok: true, room: roomPayload(room) });
     } catch (error) {
       console.error('[socket] room:join failed:', error);
       acknowledge?.({ ok: false, error: 'اتصال به اتاق برقرار نشد.' });
+    }
+  });
+
+  socket.on('playback:sync', async (payload: { roomId?: string }) => {
+    const roomId = String(payload?.roomId || '');
+    const channel = 'room:' + roomId;
+    if (!socket.rooms.has(channel)) return;
+    try {
+      const room = await prisma.room.findFirst({
+        where: { id: roomId, members: { some: { userId } } }
+      });
+      if (room && socket.rooms.has(channel)) socket.emit('playback:update', playbackSnapshot(room));
+    } catch (error) {
+      console.error('[socket] playback:sync failed:', error);
     }
   });
 
@@ -846,6 +874,7 @@ io.on('connection', async (socket) => {
       return;
     }
 
+    data.playbackUpdatedAt = new Date();
     const updated = await prisma.room.update({ where: { id: room.id }, data });
     io.to('room:' + room.id).emit('playback:update', playbackSnapshot(updated));
   });
@@ -859,6 +888,8 @@ io.on('connection', async (socket) => {
     }
     io.emit('presence:update', await onlineSnapshot());
   });
+
+  io.emit('presence:update', await onlineSnapshot());
 });
 
 app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {

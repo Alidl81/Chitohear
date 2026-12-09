@@ -141,7 +141,7 @@ async function main() {
     assert.equal(batchUpload.tracks.length, 2);
     assert.equal(batchUpload.tracks[0].position + 1, batchUpload.tracks[1].position);
 
-    // Exercise the same per-file sequential request pattern used by the mobile upload queue.
+    // Verify that subsequent requests append to the existing playlist.
     const sequentialOneForm = new FormData();
     sequentialOneForm.append('playlistId', createdPlaylist.playlist.id);
     sequentialOneForm.append('audio', new Blob([wav], { type: 'audio/wav' }), 'serial-one.wav');
@@ -212,7 +212,24 @@ async function main() {
     await reconnected;
     const recovered = await missedMessage;
     assert.equal(recovered.text, 'message during reconnect');
-    await emitAck(guestSocket, 'room:join', { roomId });
+    const rejoined = await emitAck(guestSocket, 'room:join', { roomId });
+    assert.equal(rejoined.room.playback.currentTrack.id, batchUpload.tracks[1].id);
+
+    const refreshedPlayback = waitFor(guestSocket, 'playback:update');
+    guestSocket.emit('playback:sync', { roomId });
+    const refreshed = await refreshedPlayback;
+    assert.equal(refreshed.currentTrack.id, batchUpload.tracks[1].id);
+    assert.ok(refreshed.serverTime >= rejoined.room.playback.serverTime);
+    assert.ok(refreshed.positionSeconds >= rejoined.room.playback.positionSeconds);
+
+    const freshGuest = await connect(guest.token);
+    try {
+      const freshRoom = await emitAck(freshGuest, 'room:join', { roomId });
+      assert.equal(freshRoom.room.playback.currentTrack.id, batchUpload.tracks[1].id);
+      assert.equal(freshRoom.room.playback.isPlaying, true);
+    } finally {
+      freshGuest.disconnect();
+    }
 
     console.log('Realtime smoke test passed: room join, chat, public playlist events, batch and sequential uploads, queue auto-advance, previous/next controls, and reconnect recovery.');
   } finally {

@@ -16,7 +16,17 @@ type User = { id: string; name: string; email: string };
 type Member = { id: string; name: string; role: string; canControl: boolean };
 type Track = { id?: string; playlistId?: string; title: string; artist?: string; url: string; cover?: string; durationSeconds?: number };
 type Message = { id: string; text: string; createdAt: string; user: { id: string; name: string } };
-type Playback = { roomId: string; isPlaying: boolean; positionSeconds: number; currentTrack: Track | null; updatedAt: string };
+type Playback = { roomId: string; isPlaying: boolean; positionSeconds: number; currentTrack: Track | null; updatedAt: string; serverTime?: number; receivedAt?: number };
+function isOlderPlayback(incoming: Playback, current: Playback) {
+  return incoming.updatedAt < current.updatedAt ||
+    (incoming.updatedAt === current.updatedAt && (incoming.serverTime ?? 0) < (current.serverTime ?? 0));
+}
+
+function playbackPosition(playback: Playback | undefined, now: number) {
+  if (!playback) return 0;
+  return playback.positionSeconds + (playback.isPlaying ? Math.max(0, now - (playback.receivedAt ?? now)) / 1000 : 0);
+}
+
 type Room = { id: string; name: string; code: string; ownerId: string; members: Member[]; messages: Message[]; playback: Playback };
 type RoomSummary = { id: string; name: string; code: string; ownerId: string; members: Member[] };
 type PlaylistTrack = { id: string; playlistId: string; title: string; artist: string | null; url: string; cover: string | null; durationSeconds?: number | null };
@@ -222,7 +232,7 @@ export default function Home() {
   const [online, setOnline] = useState<OnlineUser[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [publicPlaylists, setPublicPlaylists] = useState<PublicPlaylist[]>([]);
-  const [playbackTick, setPlaybackTick] = useState(0);
+  const [playbackClock, setPlaybackClock] = useState(0);
   const [activePlaylist, setActivePlaylist] = useState('');
   const [roomPlaylistId, setRoomPlaylistId] = useState('');
   const [newPlaylistIsPrivate, setNewPlaylistIsPrivate] = useState(true);
@@ -252,6 +262,8 @@ export default function Home() {
   const [joinedRoomId, setJoinedRoomId] = useState('');
   const socketRef = useRef<Socket | null>(null);
   const roomRef = useRef<Room | null>(null);
+  const joinAttemptRef = useRef(0);
+  const appliedPlaybackRef = useRef('');
   const bootStartedRef = useRef(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const reportedDurationRef = useRef('');
@@ -262,7 +274,7 @@ export default function Home() {
   const currentMember = room?.members.find((member) => member.id === user?.id);
   const canControl = !!currentMember?.canControl || isOwner;
   const currentTrack = room?.playback.currentTrack || null;
-  const currentPosition = room?.playback.isPlaying ? (room.playback.positionSeconds || 0) + playbackTick : (room?.playback.positionSeconds || 0);
+  const currentPosition = playbackPosition(room?.playback, playbackClock);
   const currentDuration = audioRef.current?.duration || currentTrack?.durationSeconds || 0;
 
   const activePlaylistData = useMemo(
@@ -303,7 +315,8 @@ export default function Home() {
   loadPlaylistsRef.current = loadPlaylists;
   roomRef.current = room;
 
-  const syncRoomSocket = useCallback((roomId: string, socket = socketRef.current) => {
+  const syncRoomSocket = useCallback(function joinRoomSocket(roomId: string, socket = socketRef.current) {
+    const attempt = ++joinAttemptRef.current;
     if (!socket?.connected) {
       setJoinedRoomId('');
       return;
@@ -313,9 +326,12 @@ export default function Home() {
       'room:join',
       { roomId },
       (error: Error | null, result?: { ok: boolean; room?: Room; error?: string }) => {
+        if (attempt !== joinAttemptRef.current || socketRef.current !== socket || roomRef.current?.id !== roomId) return;
         if (error) {
-          setJoinedRoomId('');
-          showNotice('اتصال زنده به اتاق پاسخ نداد؛ دوباره تلاش می‌کنیم.');
+          if (socket.connected) window.setTimeout(() => {
+            if (attempt === joinAttemptRef.current && socketRef.current === socket &&
+                socket.connected && roomRef.current?.id === roomId) joinRoomSocket(roomId, socket);
+          }, 1000);
           return;
         }
         if (!result?.ok || !result.room) {
@@ -328,10 +344,15 @@ export default function Home() {
           showNotice(result?.error || 'عضویت زنده در اتاق انجام نشد.');
           return;
         }
-        if (roomRef.current?.id !== roomId) return;
-        roomRef.current = result.room;
-        setRoom(result.room);
-        if (result.room.playback.currentTrack?.playlistId) setRoomPlaylistId(result.room.playback.currentTrack.playlistId);
+        const now = performance.now();
+        const current = roomRef.current;
+        const playback = current && isOlderPlayback(result.room.playback, current.playback)
+          ? current.playback : { ...result.room.playback, receivedAt: now };
+        const merged = { ...result.room, playback };
+        roomRef.current = merged;
+        setRoom(merged);
+        setPlaybackClock(now);
+        if (playback.currentTrack?.playlistId) setRoomPlaylistId(playback.currentTrack.playlistId);
         setJoinedRoomId(roomId);
         window.localStorage.setItem('chitohear-active-room', roomId);
       }
@@ -340,8 +361,11 @@ export default function Home() {
 
   const openRoom = useCallback(async (id: string, authToken = token) => {
     const data = await request<{ room: Room }>('/rooms/' + id, authToken);
-    roomRef.current = data.room;
-    setRoom(data.room);
+    const now = performance.now();
+    const nextRoom = { ...data.room, playback: { ...data.room.playback, receivedAt: now } };
+    roomRef.current = nextRoom;
+    setRoom(nextRoom);
+    setPlaybackClock(now);
     if (data.room.playback.currentTrack?.playlistId) setRoomPlaylistId(data.room.playback.currentTrack.playlistId);
     setJoinedRoomId('');
     window.localStorage.setItem('chitohear-active-room', id);
@@ -458,16 +482,21 @@ export default function Home() {
       if (activeRoomId) syncRoomSocket(activeRoomId, socket);
     });
     socket.on('disconnect', (reason) => {
+      joinAttemptRef.current += 1;
       setRealtimeConnected(false);
       setJoinedRoomId('');
       console.info('[realtime] disconnected:', reason);
     });
     socket.on('presence:update', (users: OnlineUser[]) => setOnline(users));
     socket.on('playback:update', (playback: Playback) => {
-      if (roomRef.current?.id !== playback.roomId) return;
-      setPlaybackTick(0);
+      const current = roomRef.current;
+      if (current?.id !== playback.roomId || isOlderPlayback(playback, current.playback)) return;
+      const now = performance.now();
+      const received = { ...playback, receivedAt: now };
+      roomRef.current = { ...current, playback: received };
+      setPlaybackClock(now);
       if (playback.currentTrack?.playlistId) setRoomPlaylistId(playback.currentTrack.playlistId);
-      setRoom((previous) => previous?.id === playback.roomId ? { ...previous, playback } : previous);
+      setRoom((previous) => previous?.id === playback.roomId ? { ...previous, playback: received } : previous);
     });
     socket.on('chat:new', (message: Message) => {
       setRoom((previous) => {
@@ -522,7 +551,17 @@ export default function Home() {
       setRealtimeConnected(false);
       console.warn('[realtime] connection failed:', error.message);
     });
+    const refreshPlayback = () => {
+      const roomId = roomRef.current?.id;
+      if (socket.connected && roomId && document.visibilityState === 'visible') {
+        socket.emit('playback:sync', { roomId });
+      }
+    };
+    const refreshTimer = window.setInterval(refreshPlayback, 15000);
+    document.addEventListener('visibilitychange', refreshPlayback);
     return () => {
+      window.clearInterval(refreshTimer);
+      document.removeEventListener('visibilitychange', refreshPlayback);
       socket.disconnect();
       if (socketRef.current === socket) socketRef.current = null;
       setRealtimeConnected(false);
@@ -531,7 +570,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!room?.playback.isPlaying) return;
-    const timer = window.setInterval(() => setPlaybackTick((value) => value + 1), 1000);
+    const timer = window.setInterval(() => setPlaybackClock(performance.now()), 1000);
     return () => window.clearInterval(timer);
   }, [room?.playback.isPlaying, room?.playback.updatedAt]);
 
@@ -557,7 +596,7 @@ export default function Home() {
     }
 
     const apiBase = process.env.NEXT_PUBLIC_API_BASE || window.location.origin;
-    const nextSrc = currentTrack.url.startsWith('http') ? currentTrack.url : apiBase + currentTrack.url;
+    const nextSrc = new URL(currentTrack.url, apiBase).href;
     const sourceChanged = audio.src !== nextSrc;
     if (sourceChanged) {
       audio.src = nextSrc;
@@ -566,10 +605,13 @@ export default function Home() {
 
     const syncPlayback = () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        const target = Math.min(Math.max(0, currentPosition), Math.max(0, audio.duration - 0.15));
-        if (sourceChanged || Math.abs(audio.currentTime - target) > 2.2) {
-          try { audio.currentTime = target; } catch { /* Wait for the next metadata event. */ }
+        const version = [room?.id, room?.playback.updatedAt, nextSrc].join('|');
+        const target = Math.min(Math.max(0, playbackPosition(room?.playback, performance.now())), Math.max(0, audio.duration - 0.15));
+        const threshold = appliedPlaybackRef.current === version ? 1.5 : 0.2;
+        if (Math.abs(audio.currentTime - target) > threshold) {
+          try { audio.currentTime = target; } catch { return; }
         }
+        appliedPlaybackRef.current = version;
 
         const durationKey = [room?.id || '', currentTrack?.id || currentTrack?.url || '', audio.duration.toFixed(3)].join(':');
         const socket = socketRef.current;
@@ -600,7 +642,7 @@ export default function Home() {
       audio.addEventListener('loadedmetadata', syncPlayback, { once: true });
       return () => audio.removeEventListener('loadedmetadata', syncPlayback);
     }
-  }, [currentTrack?.id, currentTrack?.url, room?.id, room?.playback.isPlaying, room?.playback.updatedAt, currentPosition, muted, joinedRoomId, canControl]);
+  }, [currentTrack?.id, currentTrack?.url, room?.id, room?.playback.isPlaying, room?.playback.updatedAt, room?.playback.receivedAt, currentPosition, muted, joinedRoomId, canControl]);
 
   useEffect(() => {
     if (!('mediaSession' in navigator) || !room) return;
@@ -850,13 +892,22 @@ export default function Home() {
     });
 
     try {
-      // Keep one file in flight per user. Separate users still upload independently;
-      // no global server queue or artificial bandwidth throttle is introduced.
-      for (let index = 0; index < selectedFiles.length; index += 1) {
-        const file = selectedFiles[index];
+      // Commit small groups in selection order and keep completed groups on retry.
+      const batchSize = 4;
+      const batchByteLimit = 64 * 1024 * 1024;
+      for (let index = 0; index < selectedFiles.length;) {
+        const batch = [selectedFiles[index++]];
+        let batchBytes = batch[0].size;
+        while (index < selectedFiles.length && batch.length < batchSize &&
+               batchBytes + selectedFiles[index].size <= batchByteLimit) {
+          const file = selectedFiles[index++];
+          batch.push(file);
+          batchBytes += file.size;
+        }
+        const currentFile = batch.map((file) => file.name).join('، ');
         const form = new FormData();
-        form.append('audio', file, file.name);
         if (targetPlaylistId) form.append('playlistId', targetPlaylistId);
+        for (const file of batch) form.append('audio', file, file.name);
         if (selectedFiles.length === 1) {
           if (trackTitle.trim()) form.append('title', trackTitle.trim());
           if (trackArtist.trim()) form.append('artist', trackArtist.trim());
@@ -868,41 +919,40 @@ export default function Home() {
           tracks?: PlaylistTrack[];
           playlist: { id: string; name: string; isPrivate: boolean };
         }>('/uploads', token, form, (progress) => {
-          const currentFileBytes = file.size * (progress.percent / 100);
+          const transferredBytes = batchBytes * (progress.percent / 100);
           setUploadProgress({
             ...progress,
-            percent: Math.min(100, Math.round(((completedBytes + currentFileBytes) / totalBytes) * 100)),
-            completedFiles: index,
+            percent: Math.min(100, Math.round(((completedBytes + transferredBytes) / totalBytes) * 100)),
+            completedFiles: uploadedTracks.length,
             totalFiles: selectedFiles.length,
-            currentFile: file.name
+            currentFile
           });
         });
 
-        const uploadedTrack = uploadData.tracks?.[0] || uploadData.track;
-        if (!uploadedTrack) throw new Error('سرور فایل را دریافت کرد اما اطلاعات آهنگ را برنگرداند.');
+        const tracks = uploadData.tracks ?? (uploadData.track ? [uploadData.track] : []);
+        if (tracks.length !== batch.length) throw new Error('سرور اطلاعات همهٔ آهنگ‌های ارسال‌شده را برنگرداند.');
         targetPlaylistId = uploadData.playlist.id;
         targetPlaylist = uploadData.playlist;
-        uploadedTracks.push(uploadedTrack);
-        completedBytes += file.size;
+        uploadedTracks.push(...tracks);
+        completedBytes += batchBytes;
 
-        // Publish each completed track immediately in the local UI. The API also
-        // emits the playlist change after each file, so other listeners stay live.
+        const newTrackIds = new Set(tracks.map((track) => track.id));
         setPlaylists((previous) => {
           const exists = previous.some((item) => item.id === uploadData.playlist.id);
-          if (!exists) return [...previous, { ...uploadData.playlist, tracks: [uploadedTrack] }];
+          if (!exists) return [...previous, { ...uploadData.playlist, tracks }];
           return previous.map((item) => item.id === uploadData.playlist.id
-            ? { ...item, tracks: [...item.tracks.filter((track) => track.id !== uploadedTrack.id), uploadedTrack] }
+            ? { ...item, tracks: [...item.tracks.filter((track) => !newTrackIds.has(track.id)), ...tracks] }
             : item);
         });
         setActivePlaylist(targetPlaylistId);
         setRoomPlaylistId(targetPlaylistId);
         setUploadProgress({
-          phase: index + 1 === selectedFiles.length ? 'processing' : 'uploading',
+          phase: uploadedTracks.length === selectedFiles.length ? 'processing' : 'uploading',
           percent: Math.min(100, Math.round((completedBytes / totalBytes) * 100)),
           bytesPerSecond: 0,
-          completedFiles: index + 1,
+          completedFiles: uploadedTracks.length,
           totalFiles: selectedFiles.length,
-          currentFile: selectedFiles[index + 1]?.name || file.name
+          currentFile: selectedFiles[uploadedTracks.length]?.name || currentFile
         });
       }
 
