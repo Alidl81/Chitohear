@@ -29,6 +29,14 @@ below as the engineering checklist.
 - [ ] Verify debug APK, release APK, AAB, and release signing setup.
   [Android app signing](https://developer.android.com/studio/publish/app-signing)
 
+GitHub's commit traversal reached the root commit for each of the five
+heads. The histories contained 117, 120, 119, 118, and 119 commits for
+`android-native-playback`, `fix/mobile-safe-insets-upload-queue`,
+`fix/music-upload-room-sync`, `fix/upload-throughput-picker`, and `main`
+respectively, counting the implementation commit on the selected branch.
+They contained 131 unique commits in total. GitHub returned no tag refs or
+releases. The server checkout only exposed its configured `main` ref.
+
 ## Baseline
 
 [CI at 853378f](https://github.com/Alidl81/Chitohear/actions/runs/48280907210)
@@ -120,6 +128,17 @@ runs on the same isolated host and, for production-scale evaluation, add
 network shaping at the client and capture CPU, RSS, disk and PostgreSQL
 metrics. CI also checks the PWA manifest, icons, offline document and
 service worker. It cannot confirm Chrome's install prompt on a device.
+
+### Observed CI measurements
+
+[Implementation CI at d9f4202](https://github.com/Alidl81/Chitohear/actions/runs/48532246894)
+completed the same 3 MiB verification in 47.720 ms. A separate 9 MiB test
+in that run measured a 63 ms legacy request, 195 ms for the full multipart
+fault-injection scenario, and 57 ms to send four missing parts. Eight
+parallel Range responses had first-byte times of 5–7 ms. The two 3 MiB
+observations are from different runner allocations. The multipart scenario
+deliberately performs extra control requests and invalid checksum tests.
+These figures do not establish a production throughput gain.
 
 ## Android and rollout
 

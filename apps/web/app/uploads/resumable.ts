@@ -122,7 +122,7 @@ export async function uploadResumable<T>(
 ): Promise<T> {
   const edgeSize = 64 * 1024;
   const fingerprint = await sha256(await new Blob([file.slice(0, edgeSize), file.slice(-edgeSize)]).arrayBuffer());
-  const key = 'chitohear-resume:' + JSON.stringify([owner, file.name, file.size, fingerprint]);
+  const key = 'chitohear-resume:' + JSON.stringify([owner, fields.playlistId ?? '', file.name, file.size, fingerprint]);
   let saved: { id: string; expiresAt: number; initialChunk: number } | null = null;
   try { saved = JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { /* Storage is optional. */ }
   let estimate = MiB;

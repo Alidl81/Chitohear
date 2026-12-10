@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 
 const origin = process.env.CHITOHEAR_SMOKE_ORIGIN || 'http://127.0.0.1:8088';
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -71,6 +73,31 @@ function put(index, status = 204, expectedHash = hashes[index]) {
   });
 }
 
+// Drop the transport after transmitting only a fraction of a valid part.
+await new Promise((resolve, reject) => {
+  const receive = origin.startsWith('https:') ? httpsRequest : httpRequest;
+  const client = receive(origin + path + '/parts/0', {
+    method: 'PUT',
+    headers: {
+      Authorization: 'Bearer ' + token,
+      'Content-Length': parts[0].length,
+      'Content-Type': 'application/octet-stream',
+      'X-Content-SHA256': hashes[0]
+    }
+  }, (response) => {
+    response.resume();
+    reject(new Error('Interrupted request unexpectedly returned HTTP ' + response.statusCode));
+  });
+  const timer = setTimeout(() => client.destroy(new Error('Injected transport interruption')), 150);
+  client.once('error', (error) => {
+    clearTimeout(timer);
+    if (error.message === 'Injected transport interruption') resolve();
+    else reject(error);
+  });
+  client.write(parts[0].subarray(0, 64 * 1024));
+});
+assert.deepEqual((await request(path, { token })).json().parts, []);
+
 await put(0, 422, '0'.repeat(64));
 await put(1);
 await request(path + '/complete', { token, method: 'POST', status: 409, json: { checksum } });
@@ -117,7 +144,7 @@ console.log(JSON.stringify({
   legacyMs: Math.round(performance.now() - legacyStarted),
   legacyServerTiming: legacyResult.headers.get('server-timing'),
   multipartScenarioMs: Math.round(multipartMs),
-  multipartIncludes: 'creation, resume, rejected checksum attempts and finalization',
+  multipartIncludes: 'creation, injected connection loss, resume, rejected checksums and finalization',
   missingParts: missing.length,
   resumeTransferMs: Math.round(resumeMs),
   parallelRangeFirstByteMs: ranges.map(({ firstByteMs }) => Math.round(firstByteMs))

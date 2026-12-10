@@ -78,6 +78,12 @@ jobs:
         run: |
           set -o pipefail
           node apps/api/scripts/smoke-resumable.mjs | tee chitohear-transfer-metrics.json
+      - name: Measure large-file recovery with latency
+        run: |
+          set -o pipefail
+          sudo tc qdisc add dev lo root netem delay 20ms 5ms
+          trap 'sudo tc qdisc del dev lo root' EXIT
+          CHITOHEAR_BENCH_MIB=32 node apps/api/scripts/smoke-resumable.mjs | tee chitohear-transfer-latency-metrics.json
       - name: Validate PWA manifest and assets
         run: |
           curl -fsS http://127.0.0.1:8088/manifest.webmanifest | node -e '
@@ -93,7 +99,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: chitohear-transfer-metrics
-          path: chitohear-transfer-metrics.json
+          path: |
+            chitohear-transfer-metrics.json
+            chitohear-transfer-latency-metrics.json
           if-no-files-found: error
       - name: Stop test containers
         if: always()
