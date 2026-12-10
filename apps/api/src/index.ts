@@ -5,7 +5,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createWriteStream, mkdirSync } from 'node:fs';
 import { unlink, writeFile } from 'node:fs/promises';
-import { pipeline } from 'node:stream';
+import { pipeline, Transform } from 'node:stream';
 import cors from 'cors';
 import helmet from 'helmet';
 import bcrypt from 'bcryptjs';
@@ -15,6 +15,7 @@ import { parseFile } from 'music-metadata';
 import { PrismaClient } from '@prisma/client';
 import { Server } from 'socket.io';
 import { z } from 'zod';
+import { resumableUploads } from './resumable-upload.js';
 
 const prisma = new PrismaClient();
 const app = express();
@@ -50,11 +51,11 @@ app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors({
   origin: origins,
   credentials: true,
-  exposedHeaders: ['Server-Timing', 'X-Upload-Receive-KiBps']
+  exposedHeaders: ['Server-Timing', 'X-Upload-Receive-KiBps', 'Retry-After']
 }));
 app.use(express.json({ limit: '1mb' }));
 // Let non-GET requests continue to the POST /api/uploads handler below.
-app.use('/api/uploads', express.static(uploadDir, { fallthrough: true, maxAge: '7d' }));
+app.use('/api/uploads', express.static(uploadDir, { dotfiles: 'deny', fallthrough: true, maxAge: '7d' }));
 
 const audioExtensions: Record<string, string> = {
   '.mp3': '.mp3', '.m4a': '.m4a', '.mp4': '.m4a', '.aac': '.aac',
@@ -82,8 +83,36 @@ function uploadExtension(file: Express.Multer.File | { originalname: string; mim
 // Multer's default disk engine uses a 16 KiB write buffer. A larger stream
 // buffer reduces syscall and backpressure overhead for large mobile uploads
 // while still keeping memory bounded per in-flight file.
+const legacyUploadBudget = Math.max(64, MAX_UPLOAD_MB + 1) * 1024 * 1024;
+const legacyTransfer = new WeakMap<Request, { bytes: number }>();
+const legacyUploadOwners = new Set<string>();
+let legacyUploads = 0;
+
+function admitLegacyUpload(req: AuthedRequest, res: Response, next: NextFunction) {
+  const owner = req.userId!;
+  if (Number(req.get('Content-Length') ?? 0) > legacyUploadBudget) {
+    return res.status(413).json({ error: 'حجم مجموع فایل‌های این درخواست بیش از حد مجاز است.' });
+  }
+  if (legacyUploads >= 4 || legacyUploadOwners.has(owner)) {
+    res.set({ 'Retry-After': '2', Connection: 'close' });
+    return res.status(429).json({ error: 'سرور مشغول است؛ کمی بعد دوباره تلاش کنید.' });
+  }
+  legacyUploadOwners.add(owner);
+  legacyUploads++;
+  legacyTransfer.set(req, { bytes: 0 });
+  const release = () => {
+    res.off('finish', release);
+    res.off('close', release);
+    legacyUploadOwners.delete(owner);
+    legacyUploads--;
+  };
+  res.once('finish', release);
+  res.once('close', release);
+  next();
+}
+
 const storage: multer.StorageEngine = {
-  _handleFile: (_req, file, cb) => {
+  _handleFile: (req, file, cb) => {
     const filename = Date.now() + '-' + randomBytes(8).toString('hex') + uploadExtension(file);
     const filePath = path.join(uploadDir, filename);
     const output = createWriteStream(filePath, {
@@ -97,7 +126,17 @@ const storage: multer.StorageEngine = {
       settled = true;
       void unlink(filePath).catch(() => undefined).finally(() => cb(error));
     };
-    pipeline(file.stream, output, (error) => {
+    const transfer = legacyTransfer.get(req)!;
+    const limit = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        transfer.bytes += chunk.length;
+        if (transfer.bytes > legacyUploadBudget) {
+          return callback(Object.assign(new Error('Upload request too large'), { status: 413 }));
+        }
+        callback(null, chunk);
+      }
+    });
+    pipeline(file.stream, limit, output, (error) => {
       if (error) return fail(error);
       if (settled) return;
       settled = true;
@@ -149,16 +188,18 @@ function asyncRoute(fn: (req: AuthedRequest, res: Response) => Promise<unknown>)
   };
 }
 
-function getPlaybackPosition(room: { isPlaying: boolean; positionSeconds: number; playbackUpdatedAt: Date }) {
+function getPlaybackPosition(room: { isPlaying: boolean; positionSeconds: number; playbackUpdatedAt: Date }, now = Date.now()) {
   if (!room.isPlaying) return room.positionSeconds;
-  return room.positionSeconds + Math.max(0, (Date.now() - room.playbackUpdatedAt.getTime()) / 1000);
+  return room.positionSeconds + Math.max(0, (now - room.playbackUpdatedAt.getTime()) / 1000);
 }
 
 function playbackSnapshot(room: any) {
+  const serverTime = Date.now();
   return {
     roomId: room.id,
     isPlaying: room.isPlaying,
-    positionSeconds: getPlaybackPosition(room),
+    positionSeconds: getPlaybackPosition(room, serverTime),
+    serverTime,
     currentTrack: room.currentTrackUrl ? {
       id: room.currentTrackId || undefined,
       playlistId: room.currentPlaylistId || undefined,
@@ -347,7 +388,84 @@ app.post('/api/invites/:id/accept', auth, asyncRoute(async (req, res) => {
   return res.json({ roomId: invite.roomId });
 }));
 
-app.post('/api/uploads', auth, (req, _res, next) => {
+const playlistSelection = { id: true, name: true, isPrivate: true } as const;
+
+app.use('/api/upload-sessions', resumableUploads({
+  uploadDir, maxFileBytes: MAX_UPLOAD_MB * 1024 * 1024, auth, extension: uploadExtension,
+  async verifyPlaylist(id, owner) {
+    return Boolean(await prisma.playlist.findFirst({ where: { id, userId: owner }, select: { id: true } }));
+  },
+  async findRegistration(id, owner) {
+    const found = await prisma.playlistTrack.findFirst({
+      where: { id, playlist: { userId: owner } }, include: { playlist: { select: playlistSelection } }
+    });
+    if (!found) return null;
+    const { playlist, ...track } = found;
+    return { track, tracks: [track], playlist };
+  },
+  async register(session) {
+    const { playlist, track } = await prisma.$transaction(async (tx) => {
+      const playlist = session.playlistId
+        ? await tx.playlist.findFirstOrThrow({ where: { id: session.playlistId, userId: session.owner }, select: playlistSelection })
+        : await tx.playlist.create({ data: { userId: session.owner, name: 'موسیقی من', isPrivate: true }, select: playlistSelection });
+      await tx.$queryRaw`SELECT id FROM "Playlist" WHERE id = ${playlist.id} FOR UPDATE`;
+      const { _max } = await tx.playlistTrack.aggregate({
+        where: { playlistId: playlist.id }, _max: { position: true }
+      });
+      const track = await tx.playlistTrack.create({
+        data: {
+          id: session.id,
+          playlistId: playlist.id,
+          title: (session.title || path.parse(session.name).name || 'بدون عنوان').slice(0, 120),
+          artist: session.artist || null,
+          cover: session.cover || null,
+          url: '/api/uploads/' + session.filename,
+          position: (_max.position ?? -1) + 1
+        }
+      });
+      return { playlist, track };
+    });
+    publishPlaylistChange(session.owner, playlist.id, playlist.isPrivate);
+    return { track, tracks: [track], playlist };
+  },
+  async process(session) {
+    const track = await prisma.playlistTrack.findUnique({
+      where: { id: session.id }, include: { playlist: { select: playlistSelection } }
+    });
+    if (!track) return;
+    let metadata;
+    try {
+      metadata = await parseFile(path.join(uploadDir, session.filename), { duration: true, skipCovers: Boolean(track.cover) });
+    } catch {
+      console.info(JSON.stringify({ event: 'audio_metadata_unavailable' }));
+      return;
+    }
+    const duration = metadata.format.duration;
+    const picture = metadata.common.picture?.[0];
+    const extensions: Record<string, string> = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif' };
+    const extension = picture && extensions[picture.format.toLowerCase()];
+    let cover = track.cover;
+    if (!cover && picture && extension && picture.data.length <= 2 * 1024 * 1024) {
+      const filename = session.filename + '.cover' + extension;
+      await writeFile(path.join(uploadDir, filename), picture.data);
+      cover = '/api/uploads/' + filename;
+    }
+    await prisma.playlistTrack.updateMany({
+      where: { id: session.id, title: track.title, artist: track.artist, cover: track.cover },
+      data: {
+        title: !session.title && track.title === (path.parse(session.name).name || 'بدون عنوان').slice(0, 120)
+          ? metadata.common.title?.trim().slice(0, 120) || track.title : track.title,
+        artist: track.artist || metadata.common.artist?.trim().slice(0, 120) || null,
+        cover,
+        durationSeconds: typeof duration === 'number' && Number.isFinite(duration) && duration > 0 ? duration : undefined
+      }
+    });
+    publishPlaylistChange(session.owner, track.playlist.id, track.playlist.isPrivate);
+    console.info(JSON.stringify({ event: 'audio_metadata_processed' }));
+  }
+}));
+
+app.post('/api/uploads', auth, admitLegacyUpload, (req, _res, next) => {
   (req as AuthedRequest & { uploadStartedAt?: number }).uploadStartedAt = Date.now();
   next();
 }, upload.array('audio', 20), asyncRoute(async (req, res) => {
@@ -365,22 +483,12 @@ app.post('/api/uploads', auth, (req, _res, next) => {
   const coverPaths: string[] = [];
 
   try {
-    let playlist: { id: string; name: string; isPrivate: boolean };
-    if (playlistId) {
-      const ownedPlaylist = await prisma.playlist.findFirst({
-        where: { id: playlistId, userId: req.userId! },
-        select: { id: true, name: true, isPrivate: true }
-      });
-      if (!ownedPlaylist) {
-        await Promise.all(files.map((file) => unlink(file.path).catch(() => undefined)));
-        return res.status(404).json({ error: 'پلی‌لیست انتخاب‌شده پیدا نشد.' });
-      }
-      playlist = ownedPlaylist;
-    } else {
-      playlist = await prisma.playlist.create({
-        data: { userId: req.userId!, name: 'موسیقی من', isPrivate: true },
-        select: { id: true, name: true, isPrivate: true }
-      });
+    if (playlistId && !(await prisma.playlist.findFirst({
+      where: { id: playlistId, userId: req.userId! },
+      select: { id: true }
+    }))) {
+      await Promise.all(files.map((file) => unlink(file.path).catch(() => undefined)));
+      return res.status(404).json({ error: 'پلی‌لیست انتخاب‌شده پیدا نشد.' });
     }
 
     const metadataStartedAt = Date.now();
@@ -395,11 +503,7 @@ app.post('/api/uploads', auth, (req, _res, next) => {
       try {
           const metadata = await parseFile(file.path, {
             duration: true,
-            // Embedded artwork is useful for a single upload, but decoding
-            // every cover in a batch adds avoidable CPU and disk work after the
-            // bytes have already arrived. Multi-file uploads use filename and
-            // duration metadata so the queue can advance immediately.
-            skipCovers: !singleFile || Boolean(overrideCover)
+            skipCovers: Boolean(overrideCover)
           });
           if (!useOverrides || !overrideTitle) title = metadata.common.title?.trim() || title;
           if (!useOverrides || !overrideArtist) artist = metadata.common.artist?.trim() || '';
@@ -441,10 +545,25 @@ app.post('/api/uploads', auth, (req, _res, next) => {
     const metadataMs = Math.max(0, Date.now() - metadataStartedAt);
 
     const databaseStartedAt = Date.now();
-    const startPosition = await prisma.playlistTrack.count({ where: { playlistId: playlist.id } });
-    const tracks = await prisma.$transaction(preparedTracks.map((track, index) => prisma.playlistTrack.create({
-      data: { ...track, playlistId: playlist.id, position: startPosition + index }
-    })));
+    const { playlist, tracks } = await prisma.$transaction(async (tx) => {
+      const selection = { id: true, name: true, isPrivate: true } as const;
+      const playlist = playlistId
+        ? await tx.playlist.findFirstOrThrow({ where: { id: playlistId, userId: req.userId! }, select: selection })
+        : await tx.playlist.create({ data: { userId: req.userId!, name: 'موسیقی من', isPrivate: true }, select: selection });
+      let startPosition = 0;
+      if (playlistId) {
+        // Serialize uploads to the same playlist so concurrent batches do not interleave.
+        await tx.$queryRaw`SELECT id FROM "Playlist" WHERE id = ${playlist.id} FOR UPDATE`;
+        const { _max } = await tx.playlistTrack.aggregate({
+          where: { playlistId: playlist.id }, _max: { position: true }
+        });
+        startPosition = (_max.position ?? -1) + 1;
+      }
+      const tracks = await tx.playlistTrack.createManyAndReturn({
+        data: preparedTracks.map((track, index) => ({ ...track, playlistId: playlist.id, position: startPosition + index }))
+      });
+      return { playlist, tracks: tracks.sort((first, second) => first.position - second.position) };
+    });
     const databaseMs = Math.max(0, Date.now() - databaseStartedAt);
     const totalMs = Math.max(0, Date.now() - uploadStartedAt);
     const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
@@ -569,12 +688,16 @@ app.delete('/api/playlists/:id/tracks/:trackId', auth, asyncRoute(async (req, re
   return res.json({ ok: true });
 }));
 
-io.use((socket, next) => {
+io.use(async (socket, next) => {
   try {
     const token = String(socket.handshake.auth?.token || '');
     const decoded = jwt.verify(token, JWT_SECRET) as JwtPayload;
     if (!decoded.sub) return next(new Error('unauthorized'));
-    socket.data.userId = String(decoded.sub);
+    const user = await prisma.user.findUnique({
+      where: { id: String(decoded.sub) }, select: { id: true, name: true, email: true }
+    });
+    if (!user) return next(new Error('unauthorized'));
+    socket.data.user = user;
     next();
   } catch {
     next(new Error('unauthorized'));
@@ -582,30 +705,36 @@ io.use((socket, next) => {
 });
 
 io.on('connection', async (socket) => {
-  const userId = String(socket.data.userId);
-  const user = await prisma.user.findUnique({ where: { id: userId }, select: { id: true, name: true, email: true } });
-  if (!user) return socket.disconnect(true);
+  const user: OnlineProfile = socket.data.user;
+  const userId = user.id;
   onlineProfiles.set(userId, user);
   const sockets = onlineSockets.get(userId) || new Set<string>();
   sockets.add(socket.id);
   onlineSockets.set(userId, sockets);
   socket.join('user:' + userId);
-  io.emit('presence:update', await onlineSnapshot());
+  let joinAttempt = 0;
 
   socket.on('room:join', async (
     payload: { roomId?: string },
     acknowledge?: (result: { ok: boolean; room?: ReturnType<typeof roomPayload>; error?: string }) => void
   ) => {
+    const attempt = ++joinAttempt;
+    const roomId = String(payload?.roomId || '');
+    const channel = 'room:' + roomId;
     try {
-      const roomId = String(payload?.roomId || '');
-      for (const activeRoom of socket.rooms) {
-        if (activeRoom.startsWith('room:')) socket.leave(activeRoom);
-      }
-      if (!roomId || !(await roomMember(roomId, userId))) {
+      const member = roomId && await roomMember(roomId, userId);
+      if (attempt !== joinAttempt || !socket.connected) return;
+      if (!member) {
+        await socket.leave(channel);
         acknowledge?.({ ok: false, error: 'عضو این اتاق نیستید.' });
         return;
       }
 
+      for (const activeRoom of socket.rooms) {
+        if (activeRoom.startsWith('room:') && activeRoom !== channel) await socket.leave(activeRoom);
+      }
+      if (attempt !== joinAttempt || !socket.connected) return;
+      await socket.join(channel);
       const room = await prisma.room.findUnique({
         where: { id: roomId },
         include: {
@@ -613,16 +742,31 @@ io.on('connection', async (socket) => {
           messages: { take: 60, orderBy: { createdAt: 'desc' }, include: { user: { select: { id: true, name: true } } } }
         }
       });
-      if (!room) {
+      if (attempt !== joinAttempt || !socket.connected) return;
+      if (!room?.members.some((item) => item.userId === userId)) {
+        await socket.leave(channel);
         acknowledge?.({ ok: false, error: 'اتاق پیدا نشد.' });
         return;
       }
 
-      await socket.join('room:' + roomId);
       acknowledge?.({ ok: true, room: roomPayload(room) });
     } catch (error) {
       console.error('[socket] room:join failed:', error);
       acknowledge?.({ ok: false, error: 'اتصال به اتاق برقرار نشد.' });
+    }
+  });
+
+  socket.on('playback:sync', async (payload: { roomId?: string }) => {
+    const roomId = String(payload?.roomId || '');
+    const channel = 'room:' + roomId;
+    if (!socket.rooms.has(channel)) return;
+    try {
+      const room = await prisma.room.findFirst({
+        where: { id: roomId, members: { some: { userId } } }
+      });
+      if (room && socket.rooms.has(channel)) socket.emit('playback:update', playbackSnapshot(room));
+    } catch (error) {
+      console.error('[socket] playback:sync failed:', error);
     }
   });
 
@@ -846,6 +990,7 @@ io.on('connection', async (socket) => {
       return;
     }
 
+    data.playbackUpdatedAt = new Date();
     const updated = await prisma.room.update({ where: { id: room.id }, data });
     io.to('room:' + room.id).emit('playback:update', playbackSnapshot(updated));
   });
@@ -859,6 +1004,8 @@ io.on('connection', async (socket) => {
     }
     io.emit('presence:update', await onlineSnapshot());
   });
+
+  io.emit('presence:update', await onlineSnapshot());
 });
 
 app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {

@@ -74,6 +74,35 @@ jobs:
           PLAYLIST_ID="$PLAYLIST_ID" node -e "const d=JSON.parse(require('node:fs').readFileSync('/tmp/chitohear-selected-upload.json','utf8')); if (!d.track?.id || d.playlist?.id !== process.env.PLAYLIST_ID) process.exit(1); console.log('Existing playlist upload persisted:', d.track.id)"
       - name: Smoke test live rooms, chat, playlists, and reconnect recovery
         run: node apps/web/scripts/smoke-realtime.mjs
+      - name: Validate resumable uploads and concurrent byte ranges
+        run: |
+          set -o pipefail
+          node apps/api/scripts/smoke-resumable.mjs | tee chitohear-transfer-metrics.json
+      - name: Measure large-file recovery with latency
+        run: |
+          set -o pipefail
+          sudo tc qdisc add dev lo root netem delay 20ms 5ms
+          trap 'sudo tc qdisc del dev lo root' EXIT
+          CHITOHEAR_BENCH_MIB=32 node apps/api/scripts/smoke-resumable.mjs | tee chitohear-transfer-latency-metrics.json
+      - name: Validate PWA manifest and assets
+        run: |
+          curl -fsS http://127.0.0.1:8088/manifest.webmanifest | node -e '
+            const manifest = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            if (manifest.id !== "/" || manifest.start_url !== "/" || manifest.display !== "standalone") process.exit(1);
+            for (const size of ["192x192", "512x512"]) if (!manifest.icons.some(i => i.sizes === size)) process.exit(1);
+          '
+          curl -fsS -o /dev/null http://127.0.0.1:8088/icons/icon-192.png
+          curl -fsS -o /dev/null http://127.0.0.1:8088/icons/icon-512.png
+          curl -fsS -o /dev/null http://127.0.0.1:8088/sw.js
+          curl -fsS -o /dev/null http://127.0.0.1:8088/offline.html
+      - name: Upload transfer metrics
+        uses: actions/upload-artifact@v4
+        with:
+          name: chitohear-transfer-metrics
+          path: |
+            chitohear-transfer-metrics.json
+            chitohear-transfer-latency-metrics.json
+          if-no-files-found: error
       - name: Stop test containers
         if: always()
         run: docker compose down -v

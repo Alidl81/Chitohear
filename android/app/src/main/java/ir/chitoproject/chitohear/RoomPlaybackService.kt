@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -40,6 +41,24 @@ class RoomPlaybackService : MediaSessionService() {
     private var reportedDurationKey = ""
     private var canControlRoom = false
     private var applyingServerState = false
+    private var joinedRoom = false
+    private var lastPlaybackVersion = ""
+    private var lastServerTime = 0L
+    private var snapshotPositionMs = 0L
+    private var snapshotReceivedAt = 0L
+    private val refreshPlayback = object : Runnable {
+        override fun run() {
+            val client = socket ?: return
+            if (client.connected()) {
+                if (joinedRoom) {
+                    client.emit("playback:sync", JSONObject().put("roomId", activeRoomId))
+                } else {
+                    joinRoom(client)
+                }
+            }
+            mainHandler.postDelayed(this, PLAYBACK_REFRESH_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -142,6 +161,13 @@ class RoomPlaybackService : MediaSessionService() {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
+                    if (exoPlayer.playWhenReady && snapshotReceivedAt > 0L) {
+                        val target = snapshotPositionMs + SystemClock.elapsedRealtime() - snapshotReceivedAt
+                        val duration = exoPlayer.duration
+                        if (duration > 0L && target < duration && target - exoPlayer.currentPosition > POSITION_CORRECTION_THRESHOLD_MS) {
+                            withServerState { exoPlayer.seekTo(target) }
+                        }
+                    }
                     reportDuration()
                 }
                 if (playbackState == Player.STATE_ENDED &&
@@ -201,6 +227,8 @@ class RoomPlaybackService : MediaSessionService() {
         }
         disconnectSocket()
         clearPlayer()
+        lastPlaybackVersion = ""
+        lastServerTime = 0L
         canControlRoom = false
         authToken = token
         activeUserId = userId
@@ -234,20 +262,11 @@ class RoomPlaybackService : MediaSessionService() {
         socket = client
 
         client.on(Socket.EVENT_CONNECT, Emitter.Listener {
-            if (socket !== client) return@Listener
-            val requestedRoomId = activeRoomId
-            client.emit("room:join", JSONObject().put("roomId", requestedRoomId), Ack { args ->
-                val result = args.firstOrNull() as? JSONObject
-                mainHandler.post {
-                    if (socket !== client || activeRoomId != requestedRoomId) return@post
-                    if (result?.optBoolean("ok") == true) {
-                        result.optJSONObject("room")?.let { applyRoomSnapshot(it) }
-                    } else {
-                        Log.w(TAG, "Native socket could not join the active room")
-                        clearPlayer()
-                    }
-                }
-            })
+            mainHandler.post {
+                if (socket !== client) return@post
+                joinedRoom = false
+                joinRoom(client)
+            }
         })
 
         client.on("playback:update", Emitter.Listener { args ->
@@ -286,9 +305,30 @@ class RoomPlaybackService : MediaSessionService() {
             Log.w(TAG, "Native room socket connection error: " + args.firstOrNull())
         })
         client.on(Socket.EVENT_DISCONNECT, Emitter.Listener { args ->
+            mainHandler.post { if (socket === client) joinedRoom = false }
             Log.i(TAG, "Native room socket disconnected: " + args.firstOrNull())
         })
         client.connect()
+        mainHandler.postDelayed(refreshPlayback, PLAYBACK_REFRESH_MS)
+    }
+
+    private fun joinRoom(client: Socket) {
+        val requestedRoomId = activeRoomId
+        client.emit("room:join", JSONObject().put("roomId", requestedRoomId), Ack { args ->
+            val result = args.firstOrNull() as? JSONObject
+            mainHandler.post {
+                if (socket !== client || activeRoomId != requestedRoomId || !client.connected()) return@post
+                val room = result?.optJSONObject("room")
+                if (result?.optBoolean("ok") == true && room != null) {
+                    joinedRoom = true
+                    applyRoomSnapshot(room)
+                } else {
+                    canControlRoom = false
+                    clearPlayer()
+                    Log.w(TAG, "Native socket could not join the active room")
+                }
+            }
+        })
     }
 
     private fun applyRoomSnapshot(room: JSONObject) {
@@ -308,6 +348,12 @@ class RoomPlaybackService : MediaSessionService() {
     }
 
     private fun applyPlaybackSnapshot(playback: JSONObject) {
+        val version = playback.optString("updatedAt")
+        val serverTime = playback.optLong("serverTime", 0L)
+        if (version < lastPlaybackVersion || (version == lastPlaybackVersion && serverTime < lastServerTime)) return
+        val playbackChanged = version != lastPlaybackVersion
+        lastPlaybackVersion = version
+        lastServerTime = serverTime
         val track = playback.optJSONObject("currentTrack")
         val rawUrl = track?.optString("url").orEmpty()
         if (rawUrl.isBlank() || rawUrl == "null") {
@@ -322,6 +368,8 @@ class RoomPlaybackService : MediaSessionService() {
         val positionMs = (playback.optDouble("positionSeconds", 0.0) * 1000.0)
             .toLong()
             .coerceAtLeast(0L)
+        snapshotPositionMs = positionMs
+        snapshotReceivedAt = SystemClock.elapsedRealtime()
 
         if (nextKey != activeTrackKey) {
             activeTrackKey = nextKey
@@ -342,16 +390,15 @@ class RoomPlaybackService : MediaSessionService() {
                 .build()
 
             withServerState {
-                exoPlayer.setMediaItem(item)
+                exoPlayer.setMediaItem(item, positionMs)
                 exoPlayer.prepare()
-                exoPlayer.seekTo(positionMs)
                 if (isPlaying) exoPlayer.play() else exoPlayer.pause()
             }
         } else {
             withServerState {
-                if (abs(exoPlayer.currentPosition - positionMs) > POSITION_CORRECTION_THRESHOLD_MS) {
-                    exoPlayer.seekTo(positionMs)
-                }
+                val threshold = if (playbackChanged) 200L else POSITION_CORRECTION_THRESHOLD_MS
+                if (abs(exoPlayer.currentPosition - positionMs) > threshold) exoPlayer.seekTo(positionMs)
+                if (isPlaying && exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
                 if (isPlaying && !exoPlayer.playWhenReady) {
                     exoPlayer.play()
                 } else if (!isPlaying && exoPlayer.playWhenReady) {
@@ -377,7 +424,7 @@ class RoomPlaybackService : MediaSessionService() {
     }
 
     private fun reportDuration() {
-        if (!canControlRoom || activeRoomId.isBlank() || activeTrackUrl.isBlank()) return
+        if (!joinedRoom || !canControlRoom || activeRoomId.isBlank() || activeTrackUrl.isBlank()) return
         val durationMs = exoPlayer.duration
         if (durationMs <= 0L || durationMs == C.TIME_UNSET) return
         val client = socket ?: return
@@ -394,7 +441,7 @@ class RoomPlaybackService : MediaSessionService() {
     }
 
     private fun sendPlaybackCommand(action: String, positionMs: Long? = null) {
-        if (!canControlRoom || activeRoomId.isBlank()) return
+        if (!joinedRoom || !canControlRoom || activeRoomId.isBlank()) return
         val client = socket ?: return
         if (!client.connected()) return
         val payload = JSONObject().put("roomId", activeRoomId).put("action", action)
@@ -412,6 +459,7 @@ class RoomPlaybackService : MediaSessionService() {
     }
 
     private fun clearPlayer() {
+        snapshotReceivedAt = 0L
         activeTrackId = ""
         activeTrackUrl = ""
         activeTrackKey = ""
@@ -425,6 +473,8 @@ class RoomPlaybackService : MediaSessionService() {
     }
 
     private fun disconnectSocket() {
+        joinedRoom = false
+        mainHandler.removeCallbacks(refreshPlayback)
         socket?.let { client ->
             client.off()
             client.disconnect()
@@ -461,6 +511,7 @@ class RoomPlaybackService : MediaSessionService() {
         const val EXTRA_MUTED = "muted"
         private const val TAG = "ChitohearPlayback"
         private const val PREFERENCES = "native_playback_session"
-        private const val POSITION_CORRECTION_THRESHOLD_MS = 2500L
+        private const val POSITION_CORRECTION_THRESHOLD_MS = 1500L
+        private const val PLAYBACK_REFRESH_MS = 15000L
     }
 }

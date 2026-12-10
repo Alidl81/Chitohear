@@ -1,4 +1,4 @@
-name: Android APK
+name: Android packages
 
 on:
   push:
@@ -41,9 +41,45 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "8.13"
-      - name: Build debug APK
+      - name: Prepare release signing
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.CHITOHEAR_KEYSTORE_BASE64 }}
+          CHITOHEAR_KEYSTORE_PASSWORD: ${{ secrets.CHITOHEAR_KEYSTORE_PASSWORD }}
+          CHITOHEAR_KEY_ALIAS: ${{ secrets.CHITOHEAR_KEY_ALIAS }}
+          CHITOHEAR_KEY_PASSWORD: ${{ secrets.CHITOHEAR_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Release outputs will be unsigned."
+            exit 0
+          fi
+          test -n "$CHITOHEAR_KEYSTORE_PASSWORD"
+          test -n "$CHITOHEAR_KEY_ALIAS"
+          test -n "$CHITOHEAR_KEY_PASSWORD"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/chitohear-release.keystore"
+          echo "CHITOHEAR_KEYSTORE_PATH=$RUNNER_TEMP/chitohear-release.keystore" >> "$GITHUB_ENV"
+      - name: Build debug APK, release APK, and app bundle
         working-directory: android
-        run: gradle --no-daemon :app:assembleDebug
+        env:
+          CHITOHEAR_KEYSTORE_PASSWORD: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.CHITOHEAR_KEYSTORE_PASSWORD) || '' }}
+          CHITOHEAR_KEY_ALIAS: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.CHITOHEAR_KEY_ALIAS) || '' }}
+          CHITOHEAR_KEY_PASSWORD: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.CHITOHEAR_KEY_PASSWORD) || '' }}
+        run: gradle --no-daemon :app:assembleDebug :app:assembleRelease :app:bundleRelease
+      - name: Verify package outputs
+        run: |
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          debug="android/app/build/outputs/apk/debug/app-debug.apk"
+          "$tools/apksigner" verify "$debug"
+          "$tools/zipalign" -c 4 "$debug"
+          "$tools/aapt" dump badging "$debug" > "$RUNNER_TEMP/chitohear-badging.txt"
+          grep -q "package: name='ir.chitoproject.chitohear'" "$RUNNER_TEMP/chitohear-badging.txt"
+          grep -q "sdkVersion:'26'" "$RUNNER_TEMP/chitohear-badging.txt"
+          unzip -tq android/app/build/outputs/bundle/release/app-release.aab
+          if [ -n "${CHITOHEAR_KEYSTORE_PATH:-}" ]; then
+            "$tools/apksigner" verify android/app/build/outputs/apk/release/app-release.apk
+            jarsigner -verify android/app/build/outputs/bundle/release/app-release.aab
+          fi
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
@@ -51,3 +87,16 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload release APK and app bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: chitohear-android-release${{ env.CHITOHEAR_KEYSTORE_PATH == '' && '-unsigned' || '' }}
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/chitohear-release.keystore"

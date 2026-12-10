@@ -2,6 +2,12 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+val releaseStore = providers.environmentVariable("CHITOHEAR_KEYSTORE_PATH")
+val releaseStorePassword = providers.environmentVariable("CHITOHEAR_KEYSTORE_PASSWORD")
+val releaseKeyAlias = providers.environmentVariable("CHITOHEAR_KEY_ALIAS")
+val releaseKeyPassword = providers.environmentVariable("CHITOHEAR_KEY_PASSWORD")
+val hasReleaseSigning = listOf(releaseStore, releaseStorePassword, releaseKeyAlias, releaseKeyPassword).all { it.isPresent }
+
 android {
     namespace = "ir.chitoproject.chitohear"
     compileSdk = 36
@@ -12,6 +18,21 @@ android {
         versionCode = 2
         versionName = "0.1.1"
         buildConfigField("String", "CHITOHEAR_BASE_URL", "\"https://music.chitoproject.ir:9443\"")
+    }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("production") {
+                storeFile = file(releaseStore.get())
+                storePassword = releaseStorePassword.get()
+                keyAlias = releaseKeyAlias.get()
+                keyPassword = releaseKeyPassword.get()
+            }
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("production")
+        }
     }
     buildFeatures { buildConfig = true }
     compileOptions {
