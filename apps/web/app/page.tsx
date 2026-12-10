@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 're
 import type { CSSProperties, MouseEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { io, Socket } from 'socket.io-client';
+import { multipartThreshold, uploadResumable } from './uploads/resumable';
 import {
   Activity, Album, ArrowDownToLine, AudioLines, Check, ChevronDown, ChevronLeft,
   CircleHelp, Disc3, Headphones, Heart, Lock, LogOut, Menu, MessageCircle,
@@ -268,6 +269,9 @@ export default function Home() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const reportedDurationRef = useRef('');
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadControllerRef = useRef<AbortController | null>(null);
+  const cancelMultipartRef = useRef<(() => Promise<void>) | null>(null);
+  const discardUploadRef = useRef(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const isOwner = !!room && room.ownerId === user?.id;
@@ -874,7 +878,11 @@ export default function Home() {
     event.preventDefault();
     const selectedFiles = [...audioFiles];
     if (!selectedFiles.length) return showNotice('ابتدا یک یا چند فایل صوتی انتخاب کنید.');
-    if (selectedFiles.length > 20) return showNotice('در هر نوبت حداکثر ۲۰ آهنگ انتخاب کنید.');
+    if (uploadControllerRef.current) return;
+    if (selectedFiles.length > 200) return showNotice('در هر نوبت حداکثر ۲۰۰ آهنگ انتخاب کنید.');
+    const controller = new AbortController();
+    uploadControllerRef.current = controller;
+    discardUploadRef.current = false;
 
     setBusy(true);
     const totalBytes = Math.max(1, selectedFiles.reduce((sum, file) => sum + file.size, 0));
@@ -896,29 +904,30 @@ export default function Home() {
       const batchSize = 4;
       const batchByteLimit = 64 * 1024 * 1024;
       for (let index = 0; index < selectedFiles.length;) {
+        controller.signal.throwIfAborted();
         const batch = [selectedFiles[index++]];
+        const useMultipart = Boolean(globalThis.crypto?.subtle && globalThis.crypto?.randomUUID) && batch[0].size >= multipartThreshold;
         let batchBytes = batch[0].size;
-        while (index < selectedFiles.length && batch.length < batchSize &&
+        while (!useMultipart && index < selectedFiles.length && batch.length < batchSize &&
+               (!globalThis.crypto?.subtle || selectedFiles[index].size < multipartThreshold) &&
                batchBytes + selectedFiles[index].size <= batchByteLimit) {
           const file = selectedFiles[index++];
           batch.push(file);
           batchBytes += file.size;
         }
         const currentFile = batch.map((file) => file.name).join('، ');
-        const form = new FormData();
-        if (targetPlaylistId) form.append('playlistId', targetPlaylistId);
-        for (const file of batch) form.append('audio', file, file.name);
-        if (selectedFiles.length === 1) {
-          if (trackTitle.trim()) form.append('title', trackTitle.trim());
-          if (trackArtist.trim()) form.append('artist', trackArtist.trim());
-          if (trackCover.trim()) form.append('cover', trackCover.trim());
-        }
-
-        const uploadData = await uploadWithProgress<{
+        const fields = {
+          playlistId: targetPlaylistId || undefined,
+          title: selectedFiles.length === 1 ? trackTitle.trim().slice(0, 120) || undefined : undefined,
+          artist: selectedFiles.length === 1 ? trackArtist.trim().slice(0, 120) || undefined : undefined,
+          cover: selectedFiles.length === 1 ? trackCover.trim().slice(0, 2000) || undefined : undefined
+        };
+        type UploadResponse = {
           track?: PlaylistTrack;
           tracks?: PlaylistTrack[];
           playlist: { id: string; name: string; isPrivate: boolean };
-        }>('/uploads', token, form, (progress) => {
+        };
+        const report = (progress: UploadTransferProgress) => {
           const transferredBytes = batchBytes * (progress.percent / 100);
           setUploadProgress({
             ...progress,
@@ -927,7 +936,20 @@ export default function Home() {
             totalFiles: selectedFiles.length,
             currentFile
           });
-        });
+        };
+        let uploadData: UploadResponse;
+        if (useMultipart && user) {
+          uploadData = await uploadResumable<UploadResponse>(
+            batch[0], user.id, token, fields, controller.signal, report,
+            (cancel) => { cancelMultipartRef.current = cancel; }
+          );
+          cancelMultipartRef.current = null;
+        } else {
+          const form = new FormData();
+          for (const [name, value] of Object.entries(fields)) if (value) form.append(name, value);
+          for (const file of batch) form.append('audio', file, file.name);
+          uploadData = await uploadWithProgress<UploadResponse>('/uploads', token, form, report);
+        }
 
         const tracks = uploadData.tracks ?? (uploadData.track ? [uploadData.track] : []);
         if (tracks.length !== batch.length) throw new Error('سرور اطلاعات همهٔ آهنگ‌های ارسال‌شده را برنگرداند.');
@@ -968,14 +990,30 @@ export default function Home() {
         ? 'آهنگ آپلود و به پلی‌لیست اضافه شد.'
         : uploadedTracks.length + ' آهنگ به‌ترتیب آپلود و به پلی‌لیست اضافه شدند.');
     } catch (error) {
+      if (controller.signal.aborted) {
+        if (discardUploadRef.current) {
+          try {
+            await cancelMultipartRef.current?.();
+            showNotice('آپلود لغو شد.');
+          } catch {
+            showNotice('پاک کردن آپلود نیمه‌کاره انجام نشد. دوباره تلاش کنید.');
+          }
+        } else {
+          showNotice('آپلود متوقف شد. برای ادامه دوباره دکمهٔ آپلود را بزنید.');
+        }
+      }
       const remainingFiles = selectedFiles.slice(uploadedTracks.length);
       setAudioFiles(remainingFiles);
       if (uploadInputRef.current) uploadInputRef.current.value = '';
       const reason = error instanceof Error ? error.message : 'آپلود آهنگ انجام نشد.';
-      showNotice(uploadedTracks.length
-        ? uploadedTracks.length + ' آهنگ آپلود شد؛ ' + remainingFiles.length + ' فایل باقی مانده است. ' + reason
-        : reason);
+      if (!controller.signal.aborted) {
+        showNotice(uploadedTracks.length
+          ? uploadedTracks.length + ' آهنگ آپلود شد؛ ' + remainingFiles.length + ' فایل باقی مانده است. ' + reason
+          : reason);
+      }
     } finally {
+      uploadControllerRef.current = null;
+      cancelMultipartRef.current = null;
       setBusy(false);
       setUploadProgress(null);
     }
@@ -1304,8 +1342,8 @@ export default function Home() {
                   <input value={trackCover} onChange={(e) => setTrackCover(e.target.value)} placeholder="لینک کاور دلخواه (اختیاری)" />
                   <p className="track-metadata-hint">اطلاعات اختیاری است؛ در صورت خالی بودن از Metadata فایل استفاده می‌شود.</p>
                 </> : audioFiles.length > 1
-                  ? <p className="track-metadata-hint">تا ۲۰ آهنگ انتخاب کن؛ هر فایل به‌ترتیب و با استفاده از اطلاعات داخلی خودش آپلود می‌شود.</p>
-                  : <p className="track-metadata-hint">می‌توانی تا ۲۰ آهنگ انتخاب کنی؛ فایل‌ها بدون محدودیت سرعت و به‌ترتیب ارسال می‌شوند.</p>}
+                  ? <p className="track-metadata-hint">تا ۲۰۰ آهنگ انتخاب کن. پس از قطع اتصال، برای ادامهٔ آپلود فایل بزرگ همان فایل را دوباره انتخاب کن.</p>
+                  : <p className="track-metadata-hint">می‌توانی تا ۲۰۰ آهنگ انتخاب کنی.</p>}
                 <button className="primary-button full-button compact" disabled={busy || !audioFiles.length}>
                   {uploadProgress
                     ? (uploadProgress.phase === 'uploading' ? 'آپلود فایل ' : 'ثبت فایل ') +
@@ -1322,6 +1360,13 @@ export default function Home() {
                     <b>{uploadProgress.phase === 'uploading' ? formatUploadSpeed(uploadProgress.bytesPerSecond) : 'در حال پردازش'}</b>
                   </div>
                   <div className="upload-progress-track"><span style={{ width: uploadProgress.percent + '%' }} /></div>
+                  {cancelMultipartRef.current && <div>
+                    <button type="button" className="ghost-button" onClick={() => uploadControllerRef.current?.abort()}>توقف موقت</button>
+                    <button type="button" className="ghost-button" onClick={() => {
+                      discardUploadRef.current = true;
+                      uploadControllerRef.current?.abort();
+                    }}>لغو آپلود فعلی</button>
+                  </div>}
                 </div>}
               </form>
               <div className="public-playlists">
